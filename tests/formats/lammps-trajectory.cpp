@@ -482,6 +482,20 @@ ITEM: ATOMS id type x y z
         reject("id type x y\n", "1 1 0 0\n",
                "general triclinic LAMMPS dump has incomplete positions: x, y and z (or xu, yu and "
                "zu) are all needed to rotate them");
+        // a column repeated in the file is still one axis: `x y x` has no z
+        reject("id type x y x\n", "1 1 2 3 4\n",
+               "general triclinic LAMMPS dump has incomplete positions: x, y and z (or xu, yu and "
+               "zu) are all needed to rotate them");
+
+        // a repeated velocity column does not hide a complete vx vy vz: the velocity is rotated
+        std::string repeated = general_dump(
+            GENERAL_BOX_ROWS, "id type x y z vx vy vz vx\n1 1 2 3 4 0.1 -0.2 0.3 0.1\n"
+        );
+        auto repeated_file = Trajectory::memory_reader(repeated.data(), repeated.size(), "LAMMPS");
+        auto repeated_frame = repeated_file.read();
+        CHECK(approx_eq(
+            repeated_frame.velocities()->at(0), Vector3D(0.0, -0.1047645, 0.3591997), 1e-6
+        ));
     }
 
     SECTION("Non-finite values of the box are rejected") {
@@ -506,12 +520,28 @@ ITEM: ATOMS id type x y z
     }
 
     SECTION("Boxes of any scale and of small volume are accepted") {
-        // edges of 1e-90: their squared lengths underflow, so they are not reported as parallel
-        // (UnitCell then reads a cell this small as infinite, as it does for any tiny cell)
-        std::string tiny = general_dump("1e-90 0 0 0\n0 1e-90 0 0\n0 0 1e-90 0\n",
+        // edges of 1e-170: the squares of their components (1e-340) underflow to zero, so a
+        // length computed from the raw edge would be zero; the unit vectors are still exact
+        std::string tiny = general_dump("1e-170 0 0 0\n0 1e-170 0 0\n0 0 1e-170 0\n",
                                         "id type x y z\n1 1 0 0 0\n");
         auto tiny_file = Trajectory::memory_reader(tiny.data(), tiny.size(), "LAMMPS");
         CHECK_NOTHROW(tiny_file.read());
+
+        // the normalized volume is the z component of the unit C: 1.1e-12 is accepted, 0.9e-12
+        // is rejected as coplanar, on either side of the 1e-12 cutoff
+        std::string above = general_dump("1 0 0 0\n0 1 0 0\n1 0 1.1e-12 0\n",
+                                         "id type x y z\n1 1 0 0 0\n");
+        auto above_file = Trajectory::memory_reader(above.data(), above.size(), "LAMMPS");
+        CHECK_NOTHROW(above_file.read());
+
+        std::string below = general_dump("1 0 0 0\n0 1 0 0\n1 0 0.9e-12 0\n",
+                                         "id type x y z\n1 1 0 0 0\n");
+        auto below_file = Trajectory::memory_reader(below.data(), below.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            below_file.read(),
+            "can not read box header in LAMMPS format: general triclinic box edge vectors are "
+            "coplanar"
+        );
 
         // the sines of two angles are 5e-5: the volume is 2.5e-9, which LAMMPS accepts
         std::string small_volume = general_dump("1 0 0 0\n1 5e-5 0 0\n1 0 5e-5 0\n",

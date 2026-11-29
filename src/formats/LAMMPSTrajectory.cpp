@@ -674,19 +674,24 @@ void LAMMPSTrajectoryFormat::read_next(Frame& frame) {
     // and when a position or a velocity is not in the file, it is left as upstream leaves it.
     // Scaled positions are measured from the corner, so they need no rotation.
     if (general_rotation) {
+        // the number of distinct axes of a kind present in the file: a column repeated in the
+        // file counts once, so that `x y x` is not a complete position
         auto count = [&fields](std::initializer_list<lammps_atom_attr_t> kinds) {
             size_t found = 0;
-            for (const auto& field : fields) {
-                for (auto kind : kinds) {
-                    found += (field.kind == kind) ? 1 : 0;
-                }
+            for (auto kind : kinds) {
+                auto same_kind = [kind](const AtomField& field) { return field.kind == kind; };
+                bool present = std::any_of(fields.begin(), fields.end(), same_kind);
+                found += present ? 1 : 0;
             }
             return found;
         };
         auto wrapped = count({POSX, POSY, POSZ});
         auto unwrapped = count({POSXU, POSYU, POSZU});
         auto velocity = count({VELX, VELY, VELZ});
-        if ((wrapped > 0 && wrapped < 3) || (unwrapped > 0 && unwrapped < 3)) {
+        // the representation chosen for the positions must be complete too
+        bool chosen_incomplete = (use_pos_repr == WRAPPED && wrapped != 3) ||
+                                 (use_pos_repr == UNWRAPPED && unwrapped != 3);
+        if ((wrapped > 0 && wrapped < 3) || (unwrapped > 0 && unwrapped < 3) || chosen_incomplete) {
             throw format_error(
                 "general triclinic LAMMPS dump has incomplete positions: x, y and z (or xu, yu "
                 "and zu) are all needed to rotate them"

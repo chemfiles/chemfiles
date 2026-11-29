@@ -30,12 +30,19 @@ constructor to manually specify which format to use.
 - **LAMMPS** format corresponds to trajectory files written by the LAMMPS `dump
   <https://lammps.sandia.gov/doc/dump.html>`_ command. Files written with
   ``dump_modify triclinic/general`` are read with the restricted cell of the
-  general box. Positions are measured from the box corner, velocities are rotated
-  to the restricted frame, and other per-atom vectors keep their file orientation.
-  A position (``x y z`` or ``xu yu zu``) or a velocity (``vx vy vz``) is rotated only
-  when all its components are in the file; a partial one is an error. The original
-  edge vectors and origin are in the ``lammps_general_*`` frame properties. Writing
-  uses the restricted cell only and drops these properties.
+  general box. The box corner is the origin O: a general position P is read as
+  O + R (P - O) in the restricted frame, where R is the rotation of the restricted
+  frame (the restricted origin is O), and a general velocity v as R v. Other
+  per-atom vectors keep their file orientation. A position (``x y z`` or ``xu yu
+  zu``) or a velocity (``vx vy vz``) is rotated only when its three distinct axes
+  are all in the file; a partial one is an error. The original edge vectors and
+  origin are in the ``lammps_general_*`` frame properties. Writing uses the
+  restricted cell only and drops these properties.
+
+  A box that is nearly orthogonal can be rejected by the cell: for example
+  ``A = (1, 0, 0)``, ``B = (1.5e-5, 1, 0)``, ``C = (0, 0, 1)`` fails on both the
+  general and the restricted header, with the cell's orthorhombic check. This is a
+  limit of the cell, not of the general box.
 - **LAMMPS Data** format corresponds to LAMMPS data files, as read by the LAMMPS
   `read_data <https://lammps.sandia.gov/doc/read_data.html>`_ command.
 
