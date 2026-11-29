@@ -1,5 +1,6 @@
 // Chemfiles, a modern library for chemistry file reading and writing
 // Copyright (C) Guillaume Fraux and contributors -- BSD license
+#include <cmath>
 #include <string>
 
 #include "catch.hpp"
@@ -691,5 +692,28 @@ ITEM: ATOMS id type xs ys zs
         auto positions = frame.positions();
         CHECK(approx_eq(positions[0], Vector3D(5.5, 3.0, 3.0), 1e-6));
         CHECK(approx_eq(positions[1], Vector3D(4.0, 2.5, 4.5), 1e-6));
+    }
+
+    SECTION("Triclinic bounding box with large tilts") {
+        // real box: lx = 1, xy = -1e16. The bounding width (1 + 1e16) rounds to
+        // 1e16, so the width must be computed from the limits to keep lx = 1.
+        std::string content(R"(ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+1
+ITEM: BOX BOUNDS xy xz yz pp pp pp
+-1.0000000000000000e+16 1.0000000000000000e+00 -1.0000000000000000e+16
+0.0000000000000000e+00 1.0000000000000000e+00 0.0000000000000000e+00
+0.0000000000000000e+00 1.0000000000000000e+00 0.0000000000000000e+00
+ITEM: ATOMS id type x y z
+1 1 0.5 0.5 0.5
+)");
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
+        auto matrix = frame.cell().matrix();
+        CHECK(std::abs(matrix[0][0] - 1.0) < 1e-12);
+        CHECK(std::abs(matrix[1][0] + 1e16) < 1e4);
     }
 }

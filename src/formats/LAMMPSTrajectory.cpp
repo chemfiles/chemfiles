@@ -125,8 +125,10 @@ std::array<double, 3> LAMMPSTrajectoryFormat::read_cell(Frame& frame) {
             if (shape == UnitCell::TRICLINIC) {
                 matrix[2][1] = parse<double>(splitted[2]);
 
-                // LAMMPS writes the bounding box of a triclinic cell, so the box
-                // is smaller by the tilt offsets and starts at a shifted origin
+                // LAMMPS writes the bounding box of a triclinic cell, so the real
+                // limits are the bounds minus the tilt offsets (as LAMMPS read_dump
+                // does). The widths are taken from the limits, not the other way
+                // around, to avoid cancellation with large tilts.
                 const double xy = matrix[1][0];
                 const double xz = matrix[2][0];
                 const double yz = matrix[2][1];
@@ -134,10 +136,14 @@ std::array<double, 3> LAMMPSTrajectoryFormat::read_cell(Frame& frame) {
                 const double x_max = std::max({0.0, xy, xz, xy + xz});
                 const double y_min = std::min(0.0, yz);
                 const double y_max = std::max(0.0, yz);
-                origin[0] -= x_min;
-                origin[1] -= y_min;
-                matrix[0][0] -= x_max - x_min;
-                matrix[1][1] -= y_max - y_min;
+                const double xlo_real = xlo - x_min;
+                const double xhi_real = xhi - x_max;
+                const double ylo_real = ylo - y_min;
+                const double yhi_real = yhi - y_max;
+                origin[0] = xlo_real;
+                origin[1] = ylo_real;
+                matrix[0][0] = xhi_real - xlo_real;
+                matrix[1][1] = yhi_real - ylo_real;
             }
 
             auto cell = UnitCell(matrix);
