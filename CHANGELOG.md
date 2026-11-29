@@ -5,6 +5,13 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Next Release (current master)
 
+### Changes in supported formats
+
+- LAMMPS trajectory files: the `BOX BOUNDS xy xz yz` header holds the bounding
+  box of a triclinic cell, as LAMMPS writes it. The reader now recovers the cell
+  vectors and the origin of scaled coordinates from it, and the writer writes the
+  bounding box. Orthogonal cells are unchanged.
+
 ## 0.11.0 (6 Oct 2025)
 
 ### Deprecation and removals
