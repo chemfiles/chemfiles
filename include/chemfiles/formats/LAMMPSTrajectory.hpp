@@ -38,7 +38,8 @@ class LAMMPSTrajectoryFormat final : public TextFormat {
     optional<uint64_t> forward() override;
 
   private:
-    std::array<double, 3> read_cell(Frame& frame);
+    // the rotation to the restricted frame is set for general triclinic boxes only
+    std::array<double, 3> read_cell(Frame& frame, optional<Matrix3D>& general_rotation);
     size_t min_numeric_type_ = 0;
     size_t max_numeric_type_ = 0;
     std::unordered_map<std::string, size_t> type_list_;

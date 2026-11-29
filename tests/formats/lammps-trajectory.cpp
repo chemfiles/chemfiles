@@ -310,9 +310,10 @@ TEST_CASE("Read files in LAMMPS Atom format") {
     }
 }
 
-// Expected values are computed independently, from the LAMMPS "Howto triclinic" formulas,
-// for the general box A = (2, 1, 0), B = (0, 3, 1), C = (1, 0, 2.5) with origin (1, 2, 3).
-// Atoms are given in the general frame and are read in the restricted frame of the cell.
+// A general triclinic box (dump_modify triclinic/general) with edge vectors A, B, C and origin O.
+// Expected values are computed independently in Python from the LAMMPS convention: the box
+// corner is O, and a general position P is P_restricted = O + R (P - O), with R the rotation
+// built from A, B and C ("Howto triclinic"). Scaled coordinates are measured from O.
 static std::string crlf(std::string text) {
     std::string result;
     for (char c : text) {
@@ -324,23 +325,26 @@ static std::string crlf(std::string text) {
     return result;
 }
 
-TEST_CASE("Read general triclinic boxes") {
-    const auto* GENERAL_BOX_ROWS =
-        "2 1 0 1\n"
-        "0 3 1 2\n"
-        "1 0 2.5 3\n";
+// the general box of the tests: A = (2, 1, 0), B = (0, 3, 1), C = (1, 0, 2.5), O = (1, 2, 3)
+static const char* GENERAL_BOX_ROWS = "2 1 0 1\n0 3 1 2\n1 0 2.5 3\n";
 
+// one snapshot: the atoms are the rows of `atoms` after its header line
+static std::string general_dump(const std::string& header_rows, const std::string& atoms) {
+    size_t natoms = 0;
+    for (char c : atoms) {
+        natoms += (c == '\n') ? 1 : 0;
+    }
+    natoms -= 1;
+    return "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n" + std::to_string(natoms) +
+           "\nITEM: BOX BOUNDS abc origin pp pp pp\n" + header_rows + "ITEM: ATOMS " + atoms;
+}
+
+TEST_CASE("Read general triclinic boxes") {
     SECTION("Unscaled coordinates and velocities") {
-        std::string content = std::string(R"(ITEM: TIMESTEP
-0
-ITEM: NUMBER OF ATOMS
-2
-ITEM: BOX BOUNDS abc origin pp pp pp
-)") + GENERAL_BOX_ROWS + R"(ITEM: ATOMS id type x y z vx vy vz
+        std::string content = general_dump(GENERAL_BOX_ROWS, R"(id type x y z vx vy vz
 1 1 2 3 4 0.1 -0.2 0.3
 2 1 3.5 2.5 5 1 0 0.5
-)";
-
+)");
         auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
         auto frame = file.read();
         CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
@@ -353,89 +357,151 @@ ITEM: BOX BOUNDS abc origin pp pp pp
         CHECK(approx_eq(matrix[2][2], 2.4987802, 1e-6));
 
         auto positions = frame.positions();
-        CHECK(approx_eq(positions[0], Vector3D(3.1304952, 3.0730933, 3.1234752), 1e-6));
-        CHECK(approx_eq(positions[1], Vector3D(4.2485292, 2.3746630, 4.4509522), 1e-6));
+        CHECK(approx_eq(positions[0], Vector3D(2.3416408, 2.7682733, 3.7808688), 1e-6));
+        CHECK(approx_eq(positions[1], Vector3D(3.4596748, 2.0698430, 5.1083458), 1e-6));
         auto velocities = *frame.velocities();
         CHECK(approx_eq(velocities[0], Vector3D(0.0, -0.1047645, 0.3591997), 1e-6));
         CHECK(approx_eq(velocities[1], Vector3D(0.8944272, -0.2444506, 0.6246950), 1e-6));
 
-        CHECK(approx_eq(frame.get("lammps_general_a")->as_vector3d(), Vector3D(2, 1, 0), 1e-12));
-        CHECK(approx_eq(frame.get("lammps_general_b")->as_vector3d(), Vector3D(0, 3, 1), 1e-12));
-        CHECK(approx_eq(frame.get("lammps_general_c")->as_vector3d(), Vector3D(1, 0, 2.5), 1e-12));
-        CHECK(approx_eq(frame.get("lammps_general_origin")->as_vector3d(), Vector3D(1, 2, 3), 1e-12));
-
-        // the stored box gives back the file's Cartesian values: P = R^T P_restricted
         auto a = frame.get("lammps_general_a")->as_vector3d();
         auto b = frame.get("lammps_general_b")->as_vector3d();
         auto c = frame.get("lammps_general_c")->as_vector3d();
-        double length_a = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-        Vector3D e1(a[0] / length_a, a[1] / length_a, a[2] / length_a);
-        double along = b[0] * e1[0] + b[1] * e1[1] + b[2] * e1[2];
-        Vector3D in_plane(b[0] - along * e1[0], b[1] - along * e1[1], b[2] - along * e1[2]);
-        double length_plane = std::sqrt(in_plane[0] * in_plane[0] + in_plane[1] * in_plane[1] + in_plane[2] * in_plane[2]);
-        Vector3D e2(in_plane[0] / length_plane, in_plane[1] / length_plane, in_plane[2] / length_plane);
-        Vector3D e3(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]);
-        auto back = [&](const Vector3D& p) {
-            return Vector3D(
-                e1[0] * p[0] + e2[0] * p[1] + e3[0] * p[2],
-                e1[1] * p[0] + e2[1] * p[1] + e3[1] * p[2],
-                e1[2] * p[0] + e2[2] * p[1] + e3[2] * p[2]
-            );
+        auto origin = frame.get("lammps_general_origin")->as_vector3d();
+        CHECK(approx_eq(a, Vector3D(2, 1, 0), 1e-12));
+        CHECK(approx_eq(b, Vector3D(0, 3, 1), 1e-12));
+        CHECK(approx_eq(c, Vector3D(1, 0, 2.5), 1e-12));
+        CHECK(approx_eq(origin, Vector3D(1, 2, 3), 1e-12));
+
+        // the rotation of the restricted frame, rebuilt from the stored box: P = O + R^T (P_r - O)
+        auto e1 = a * (1.0 / a.norm());
+        auto in_plane = b - e1 * dot(b, e1);
+        auto e2 = in_plane * (1.0 / in_plane.norm());
+        auto e3 = cross(e1, e2);
+        auto to_general = [&](const Vector3D& p) {
+            auto d = p - origin;
+            return origin + e1 * d[0] + e2 * d[1] + e3 * d[2];
         };
-        CHECK(approx_eq(back(positions[0]), Vector3D(2, 3, 4), 1e-9));
-        CHECK(approx_eq(back(positions[1]), Vector3D(3.5, 2.5, 5), 1e-9));
-        CHECK(approx_eq(back(velocities[0]), Vector3D(0.1, -0.2, 0.3), 1e-9));
+        CHECK(approx_eq(to_general(positions[0]), Vector3D(2, 3, 4), 1e-9));
+        CHECK(approx_eq(to_general(positions[1]), Vector3D(3.5, 2.5, 5), 1e-9));
+        CHECK(approx_eq(velocities[0], Vector3D(0.0, -0.1047645, 0.3591997), 1e-6));
     }
 
     SECTION("Scaled coordinates, without flags, with CRLF line endings") {
-        std::string content = crlf(std::string(R"(ITEM: TIMESTEP
-0
-ITEM: NUMBER OF ATOMS
-2
-ITEM: BOX BOUNDS abc origin
-)") + GENERAL_BOX_ROWS + R"(ITEM: ATOMS id type xs ys zs
+        std::string content = crlf(general_dump(GENERAL_BOX_ROWS, R"(id type xs ys zs
 1 1 0.25 0.5 0.75
 2 1 0.5 0.25 0.1
-)");
-
+)"));
         auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
         auto frame = file.read();
         auto positions = frame.positions();
-        CHECK(approx_eq(positions[0], Vector3D(3.6895122, 4.0770869, 4.2166916), 1e-6));
-        CHECK(approx_eq(positions[1], Vector3D(3.3317413, 3.0661090, 2.5924844), 1e-6));
+        CHECK(approx_eq(positions[0], Vector3D(2.9006578, 3.7722669, 4.8740851), 1e-6));
+        CHECK(approx_eq(positions[1], Vector3D(2.5428869, 2.7612890, 3.2498780), 1e-6));
         CHECK(approx_eq(frame.cell().matrix()[2][2], 2.4987802, 1e-6));
     }
 
     SECTION("Image flags are applied in the restricted frame") {
-        std::string content = std::string(R"(ITEM: TIMESTEP
-0
-ITEM: NUMBER OF ATOMS
-1
-ITEM: BOX BOUNDS abc origin pp pp pp
-)") + GENERAL_BOX_ROWS + R"(ITEM: ATOMS id type x y z ix iy iz
+        std::string content = general_dump(GENERAL_BOX_ROWS, R"(id type x y z ix iy iz
 1 1 2 3 4 1 0 -1
-)";
-
-        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
-        auto frame = file.read();
-        auto positions = frame.positions();
-        CHECK(approx_eq(positions[0], Vector3D(4.4721360, 2.6191136, 0.6246950), 1e-6));
-    }
-
-    SECTION("Errors") {
-        std::string content = std::string(R"(ITEM: TIMESTEP
-0
-ITEM: NUMBER OF ATOMS
-1
-ITEM: BOX BOUNDS abc origin pp pp pp
-1 0 0
-0 1 0
-0 0 1
-ITEM: ATOMS id type x y z
-1 1 0 0 0
 )");
         auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
-        CHECK_THROWS_AS(file.read(), FormatError);
+        auto frame = file.read();
+        CHECK(approx_eq(frame.positions()[0], Vector3D(3.6832816, 2.3142936, 1.2820886), 1e-6));
+    }
+
+    SECTION("Unwrapped coordinates xu and scaled unwrapped xsu") {
+        // xu is absolute and general: rotated like x; xsu already counts the image
+        // (so the image flags do not add to it)
+        std::string unwrapped = general_dump(GENERAL_BOX_ROWS, R"(id type xu yu zu ix iy iz
+1 1 2 3 4 1 0 -1
+)");
+        auto file = Trajectory::memory_reader(unwrapped.data(), unwrapped.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(approx_eq(frame.positions()[0], Vector3D(2.3416408, 2.7682733, 3.7808688), 1e-6));
+
+        std::string scaled = general_dump(GENERAL_BOX_ROWS, R"(id type xsu ysu zsu ix iy iz
+1 1 0.25 0.5 0.75 1 0 -1
+)");
+        auto file_scaled = Trajectory::memory_reader(scaled.data(), scaled.size(), "LAMMPS");
+        auto frame_scaled = file_scaled.read();
+        CHECK(approx_eq(
+            frame_scaled.positions()[0], Vector3D(2.9006578, 3.7722669, 4.8740851), 1e-6
+        ));
+    }
+
+    SECTION("Mixed snapshots: a general and then a restricted box") {
+        std::string content = general_dump(GENERAL_BOX_ROWS, R"(id type x y z
+1 1 2 3 4
+2 1 3.5 2.5 5
+)") + R"(ITEM: TIMESTEP
+1
+ITEM: NUMBER OF ATOMS
+2
+ITEM: BOX BOUNDS pp pp pp
+0 10
+0 20
+0 30
+ITEM: ATOMS id type x y z
+1 1 1 2 3
+2 1 4 5 6
+)";
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        CHECK(file.size() == 2);
+        auto general = file.read();
+        CHECK(general.get("lammps_general_a"));
+        CHECK(general.cell().shape() == UnitCell::TRICLINIC);
+
+        // the restricted snapshot is read as it is: no rotation, no stale general box
+        auto restricted = file.read();
+        CHECK(!restricted.get("lammps_general_a"));
+        CHECK(restricted.cell().shape() == UnitCell::ORTHORHOMBIC);
+        CHECK(approx_eq(restricted.cell().lengths(), Vector3D(10, 20, 30), 1e-9));
+        CHECK(approx_eq(restricted.positions()[0], Vector3D(1, 2, 3), 1e-12));
+        CHECK(approx_eq(restricted.positions()[1], Vector3D(4, 5, 6), 1e-12));
+    }
+
+    SECTION("Degenerate and left-handed boxes are rejected") {
+        const auto* prefix = "can not read box header in LAMMPS format: ";
+        auto reject = [&](const char* rows, const char* message) {
+            std::string content = general_dump(rows, "id type x y z\n1 1 0 0 0\n");
+            auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+            CHECK_THROWS_WITH(file.read(), std::string(prefix) + message);
+        };
+        // rows need four values: the edge vector and one component of the origin
+        reject(
+            "1 0 0\n0 1 0\n0 0 1\n",
+            "incomplete box dimensions in LAMMPS format, expected 4 but got 3"
+        );
+        // values must be finite
+        std::string non_finite =
+            general_dump("nan 0 0 0\n0 3 1 2\n1 0 2.5 3\n", "id type x y z\n1 1 0 0 0\n");
+        auto nan_file = Trajectory::memory_reader(non_finite.data(), non_finite.size(), "LAMMPS");
+        CHECK_THROWS_AS(nan_file.read(), FormatError);
+
+        // values are separated by single spaces, as LAMMPS writes them: a tab is not a general box
+        std::string tabs =
+            "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\n"
+            "ITEM: BOX BOUNDS\tabc\torigin pp pp pp\n"
+            "2 1 0 1\n0 3 1 2\n1 0 2.5 3\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+        auto tab_file = Trajectory::memory_reader(tabs.data(), tabs.size(), "LAMMPS");
+        CHECK_THROWS_AS(tab_file.read(), FormatError);
+
+        // zero-length edge vector
+        reject(
+            "0 0 0 0\n0 3 1 2\n1 0 2.5 3\n",
+            "general triclinic box has a zero-length edge vector"
+        );
+        // A and B parallel
+        reject(
+            "1 0 0 0\n2 0 0 0\n0 0 1 0\n",
+            "general triclinic box edge vectors A and B are parallel"
+        );
+        // A and B nearly parallel: 1 + 2^-52 in B, sin(A, B) ~ 1e-16
+        reject("1 1 0 0\n1.0000000000000002 1 0 0\n0 0 1 0\n",
+               "general triclinic box edge vectors A and B are parallel");
+        // A, B and C in a plane
+        reject("1 0 0 0\n0 1 0 0\n1 1 0 0\n", "general triclinic box edge vectors are coplanar");
+        // A x B points along -C
+        reject("1 0 0 0\n0 1 0 0\n0 0 -1 0\n", "general triclinic box must be right-handed");
     }
 }
 
