@@ -33,11 +33,14 @@ constructor to manually specify which format to use.
   general box. The box corner is the origin O: a general position P is read as
   O + R (P - O) in the restricted frame, where R is the rotation of the restricted
   frame (the restricted origin is O), and a general velocity v as R v. Other
-  per-atom vectors keep their file orientation. A position (``x y z`` or ``xu yu
-  zu``) or a velocity (``vx vy vz``) is rotated only when its three distinct axes
-  are all in the file; a partial one is an error. The original edge vectors and
-  origin are in the ``lammps_general_*`` frame properties. Writing uses the
-  restricted cell only and drops these properties.
+  per-atom vectors keep their file orientation. The positions come from the first
+  complete representation of ``xu yu zu``, ``xsu ysu zsu``, ``x y z`` and ``xs ys zs``
+  (in that order), where a representation is complete when its three distinct axes
+  are all in the file; if none is complete, the read is an error. Velocities
+  (``vx vy vz``) are rotated when all three are in the file; a partial velocity
+  triplet is an error. The original edge vectors and origin are in the
+  ``lammps_general_*`` frame properties. Writing uses the restricted cell only and
+  drops these properties.
 
   A box that is nearly orthogonal can be rejected by the cell: for example
   ``A = (1, 0, 0)``, ``B = (1.5e-5, 1, 0)``, ``C = (0, 0, 1)`` fails on both the

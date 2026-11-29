@@ -431,6 +431,34 @@ TEST_CASE("Read general triclinic boxes") {
         ));
     }
 
+    SECTION("Complete representations are preferred in the order xu, xsu, x, xs") {
+        // each representation holds different values; a dump with them all must read the one
+        // that comes first in the order, which is the same as with that representation alone
+        auto positions_of = [](const std::string& columns, const std::string& row) {
+            std::string content = general_dump(GENERAL_BOX_ROWS, columns + "\n" + row + "\n");
+            auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+            return file.read().positions()[0];
+        };
+        const auto* all = "id type x y z xs ys zs xu yu zu xsu ysu zsu";
+        const auto* all_values = "1 1 2 3 4 0.25 0.5 0.75 5 6 7 0.1 0.2 0.3";
+        auto from_all = positions_of(all, all_values);
+
+        CHECK(approx_eq(from_all, positions_of("id type xu yu zu", "1 1 5 6 7"), 1e-9));
+
+        CHECK(approx_eq(
+            positions_of("id type x y z xs ys zs xsu ysu zsu",
+                         "1 1 2 3 4 0.25 0.5 0.75 0.1 0.2 0.3"),
+            positions_of("id type xsu ysu zsu", "1 1 0.1 0.2 0.3"), 1e-9
+        ));
+        CHECK(approx_eq(
+            positions_of("id type x y z xs ys zs", "1 1 2 3 4 0.25 0.5 0.75"),
+            positions_of("id type x y z", "1 1 2 3 4"), 1e-9
+        ));
+        // the four representations hold different positions, so the checks above are not vacuous
+        CHECK(!approx_eq(positions_of("id type x y z", "1 1 2 3 4"),
+                         positions_of("id type xu yu zu", "1 1 5 6 7"), 1e-6));
+    }
+
     SECTION("Mixed snapshots: a general and then a restricted box") {
         std::string content = general_dump(GENERAL_BOX_ROWS, R"(id type x y z
 1 1 2 3 4
