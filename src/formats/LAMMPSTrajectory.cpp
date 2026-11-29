@@ -386,6 +386,49 @@ struct AtomField {
     lammps_atom_attr_t kind;
 };
 
+// The number of distinct axes of the given kinds present in the file: a column repeated in
+// the file counts once, so that `x y x` is not a complete position
+static size_t distinct_axes(
+    const std::vector<AtomField>& fields, std::initializer_list<lammps_atom_attr_t> kinds
+) {
+    size_t found = 0;
+    for (auto kind : kinds) {
+        auto same_kind = [kind](const AtomField& field) { return field.kind == kind; };
+        found += std::any_of(fields.begin(), fields.end(), same_kind) ? 1 : 0;
+    }
+    return found;
+}
+
+// The position representation of a general triclinic dump. A representation is used only when
+// its three distinct axes are all in the file, and the first complete one is taken in the order
+// detect_best_pos_representation prefers: unwrapped, scaled unwrapped, wrapped, scaled.
+static lammps_position_representation_t
+general_pos_representation(const std::vector<AtomField>& fields) {
+    auto unwrapped = distinct_axes(fields, {POSXU, POSYU, POSZU});
+    auto scaled_unwrapped = distinct_axes(fields, {POSXSU, POSYSU, POSZSU});
+    auto wrapped = distinct_axes(fields, {POSX, POSY, POSZ});
+    auto scaled = distinct_axes(fields, {POSXS, POSYS, POSZS});
+    if (unwrapped + scaled_unwrapped + wrapped + scaled == 0) {
+        return NOPOS;
+    }
+    if (unwrapped == 3) {
+        return UNWRAPPED;
+    }
+    if (scaled_unwrapped == 3) {
+        return SCALED_UNWRAPPED;
+    }
+    if (wrapped == 3) {
+        return WRAPPED;
+    }
+    if (scaled == 3) {
+        return SCALED;
+    }
+    throw format_error(
+        "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, xs ys "
+        "zs or xsu ysu zsu, each with its three distinct axes"
+    );
+}
+
 static lammps_position_representation_t
 detect_best_pos_representation(const std::vector<AtomField>& fields) {
     int wrapped_count = 0;
@@ -517,6 +560,9 @@ void LAMMPSTrajectoryFormat::read_next(Frame& frame) {
         fields.push_back({std::string(atoms_item[i]), attr});
     }
     lammps_position_representation_t use_pos_repr = detect_best_pos_representation(fields);
+    if (general_rotation) {
+        use_pos_repr = general_pos_representation(fields);
+    }
 
     frame.resize(natoms);
     auto positions = frame.positions();
@@ -674,29 +720,7 @@ void LAMMPSTrajectoryFormat::read_next(Frame& frame) {
     // and when a position or a velocity is not in the file, it is left as upstream leaves it.
     // Scaled positions are measured from the corner, so they need no rotation.
     if (general_rotation) {
-        // the number of distinct axes of a kind present in the file: a column repeated in the
-        // file counts once, so that `x y x` is not a complete position
-        auto count = [&fields](std::initializer_list<lammps_atom_attr_t> kinds) {
-            size_t found = 0;
-            for (auto kind : kinds) {
-                auto same_kind = [kind](const AtomField& field) { return field.kind == kind; };
-                bool present = std::any_of(fields.begin(), fields.end(), same_kind);
-                found += present ? 1 : 0;
-            }
-            return found;
-        };
-        auto wrapped = count({POSX, POSY, POSZ});
-        auto unwrapped = count({POSXU, POSYU, POSZU});
-        auto velocity = count({VELX, VELY, VELZ});
-        // the representation chosen for the positions must be complete too
-        bool chosen_incomplete = (use_pos_repr == WRAPPED && wrapped != 3) ||
-                                 (use_pos_repr == UNWRAPPED && unwrapped != 3);
-        if ((wrapped > 0 && wrapped < 3) || (unwrapped > 0 && unwrapped < 3) || chosen_incomplete) {
-            throw format_error(
-                "general triclinic LAMMPS dump has incomplete positions: x, y and z (or xu, yu "
-                "and zu) are all needed to rotate them"
-            );
-        }
+        auto velocity = distinct_axes(fields, {VELX, VELY, VELZ});
         if (velocity > 0 && velocity < 3) {
             throw format_error(
                 "general triclinic LAMMPS dump has incomplete velocities: vx, vy and vz are all "

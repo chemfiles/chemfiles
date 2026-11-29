@@ -480,12 +480,34 @@ ITEM: ATOMS id type x y z
                "general triclinic LAMMPS dump has incomplete velocities: vx, vy and vz are all "
                "needed to rotate them");
         reject("id type x y\n", "1 1 0 0\n",
-               "general triclinic LAMMPS dump has incomplete positions: x, y and z (or xu, yu and "
-               "zu) are all needed to rotate them");
+               "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, "
+               "xs ys zs or xsu ysu zsu, each with its three distinct axes");
         // a column repeated in the file is still one axis: `x y x` has no z
         reject("id type x y x\n", "1 1 2 3 4\n",
-               "general triclinic LAMMPS dump has incomplete positions: x, y and z (or xu, yu and "
-               "zu) are all needed to rotate them");
+               "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, "
+               "xs ys zs or xsu ysu zsu, each with its three distinct axes");
+
+        // the representation is one whose three distinct axes are all in the file: the complete
+        // x y z is read, not the four scaled columns, which are not complete
+        std::string mixed = general_dump(
+            GENERAL_BOX_ROWS, "id type x y z xs xs xs xs\n1 1 2 3 4 0.25 0.25 0.25 0.25\n"
+        );
+        auto mixed_file = Trajectory::memory_reader(mixed.data(), mixed.size(), "LAMMPS");
+        CHECK(approx_eq(
+            mixed_file.read().positions()[0], Vector3D(2.3416408, 2.7682733, 3.7808688), 1e-6
+        ));
+
+        // no representation is complete: a repeated column is not an axis
+        std::string incomplete = general_dump(
+            GENERAL_BOX_ROWS, "id type x y xs xs xs xs\n1 1 2 3 0.25 0.25 0.25 0.25\n"
+        );
+        auto incomplete_file =
+            Trajectory::memory_reader(incomplete.data(), incomplete.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            incomplete_file.read(),
+            "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, "
+            "xs ys zs or xsu ysu zsu, each with its three distinct axes"
+        );
 
         // a repeated velocity column does not hide a complete vx vy vz: the velocity is rotated
         std::string repeated = general_dump(
@@ -519,13 +541,17 @@ ITEM: ATOMS id type x y z
         );
     }
 
-    SECTION("Boxes of any scale and of small volume are accepted") {
-        // edges of 1e-170: the squares of their components (1e-340) underflow to zero, so a
-        // length computed from the raw edge would be zero; the unit vectors are still exact
+    SECTION("Tiny edges are not reported as parallel, and small volumes are accepted") {
+        // edges of 1e-170: the squares of their components underflow to zero, so a length taken
+        // from the raw edge would be zero and the edges would look parallel. The reader normalizes
+        // them first and accepts the box; UnitCell then reads a cell this small as infinite, and
+        // its matrix as zero
         std::string tiny = general_dump("1e-170 0 0 0\n0 1e-170 0 0\n0 0 1e-170 0\n",
                                         "id type x y z\n1 1 0 0 0\n");
         auto tiny_file = Trajectory::memory_reader(tiny.data(), tiny.size(), "LAMMPS");
-        CHECK_NOTHROW(tiny_file.read());
+        auto tiny_frame = tiny_file.read();
+        CHECK(tiny_frame.cell().shape() == UnitCell::INFINITE);
+        CHECK(tiny_frame.cell().matrix()[0][0] == 0.0);
 
         // the normalized volume is the z component of the unit C: 1.1e-12 is accepted, 0.9e-12
         // is rejected as coplanar, on either side of the 1e-12 cutoff
