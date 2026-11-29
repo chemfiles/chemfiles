@@ -88,3 +88,23 @@ TRR = "This is usually the free energy coupling parameter."
 type = "bool"
 
 LAMMPS = "Indicates whether the frame contains unwrapped positions. Only set when reading a file."
+
+[lammps_general_a]
+type = "vector"
+
+LAMMPS = "First edge vector of a general triclinic box read from a LAMMPS dump (``dump_modify triclinic/general``), in the frame of the file. The cell and the atoms use the restricted frame. Only set when reading such a file."
+
+[lammps_general_b]
+type = "vector"
+
+LAMMPS = "Second edge vector of a general triclinic box read from a LAMMPS dump, in the frame of the file. Only set when reading such a file."
+
+[lammps_general_c]
+type = "vector"
+
+LAMMPS = "Third edge vector of a general triclinic box read from a LAMMPS dump, in the frame of the file. Only set when reading such a file."
+
+[lammps_general_origin]
+type = "vector"
+
+LAMMPS = "Origin of a general triclinic box read from a LAMMPS dump, in the frame of the file. Only set when reading such a file."

@@ -28,7 +28,10 @@ constructor to manually specify which format to use.
 
 
 - **LAMMPS** format corresponds to trajectory files written by the LAMMPS `dump
-  <https://lammps.sandia.gov/doc/dump.html>`_ command.
+  <https://lammps.sandia.gov/doc/dump.html>`_ command. Files written with
+  ``dump_modify triclinic/general`` are read in the restricted frame of the cell:
+  the original edge vectors and origin are in the ``lammps_general_*`` frame
+  properties. Writing always uses the restricted frame.
 - **LAMMPS Data** format corresponds to LAMMPS data files, as read by the LAMMPS
   `read_data <https://lammps.sandia.gov/doc/read_data.html>`_ command.
 
