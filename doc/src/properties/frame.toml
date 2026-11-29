@@ -107,4 +107,4 @@ LAMMPS = "Third edge vector of a general triclinic box read from a LAMMPS dump, 
 [lammps_general_origin]
 type = "vector"
 
-LAMMPS = "Origin of a general triclinic box read from a LAMMPS dump, in the frame of the file. Only set when reading such a file."
+LAMMPS = "Origin of a general triclinic box read from a LAMMPS dump, in the frame of the file. The box corner is at this point. Only set when reading such a file."
