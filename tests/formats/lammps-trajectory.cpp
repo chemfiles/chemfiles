@@ -329,14 +329,17 @@ static std::string crlf(std::string text) {
 static const char* GENERAL_BOX_ROWS = "2 1 0 1\n0 3 1 2\n1 0 2.5 3\n";
 
 // one snapshot: the atoms are the rows of `atoms` after its header line
-static std::string general_dump(const std::string& header_rows, const std::string& atoms) {
+// `flags` are the boundary flags after "abc origin", as LAMMPS writes them
+static std::string general_dump(
+    const std::string& header_rows, const std::string& atoms, const std::string& flags = " pp pp pp"
+) {
     size_t natoms = 0;
     for (char c : atoms) {
         natoms += (c == '\n') ? 1 : 0;
     }
     natoms -= 1;
     return "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n" + std::to_string(natoms) +
-           "\nITEM: BOX BOUNDS abc origin pp pp pp\n" + header_rows + "ITEM: ATOMS " + atoms;
+           "\nITEM: BOX BOUNDS abc origin" + flags + "\n" + header_rows + "ITEM: ATOMS " + atoms;
 }
 
 TEST_CASE("Read general triclinic boxes") {
@@ -390,7 +393,7 @@ TEST_CASE("Read general triclinic boxes") {
         std::string content = crlf(general_dump(GENERAL_BOX_ROWS, R"(id type xs ys zs
 1 1 0.25 0.5 0.75
 2 1 0.5 0.25 0.1
-)"));
+)", ""));
         auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
         auto frame = file.read();
         auto positions = frame.positions();
