@@ -459,6 +459,65 @@ ITEM: ATOMS id type x y z
         CHECK(approx_eq(restricted.positions()[1], Vector3D(4, 5, 6), 1e-12));
     }
 
+    SECTION("Positions and velocities are rotated only when they are complete") {
+        // no position columns: there is nothing to rotate, the positions stay as upstream has them
+        std::string no_positions = general_dump(GENERAL_BOX_ROWS, "id type\n1 1\n2 1\n");
+        auto file = Trajectory::memory_reader(no_positions.data(), no_positions.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(approx_eq(frame.positions()[0], Vector3D(0, 0, 0), 1e-12));
+        CHECK(approx_eq(frame.positions()[1], Vector3D(0, 0, 0), 1e-12));
+
+        // a partial velocity or position cannot be rotated
+        auto reject = [](const std::string& atoms, const std::string& row, const char* message) {
+            std::string content = general_dump(GENERAL_BOX_ROWS, atoms + row);
+            auto partial = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+            CHECK_THROWS_WITH(partial.read(), message);
+        };
+        reject("id type x y z vx\n", "1 1 0 0 0 0\n",
+               "general triclinic LAMMPS dump has incomplete velocities: vx, vy and vz are all "
+               "needed to rotate them");
+        reject("id type x y\n", "1 1 0 0\n",
+               "general triclinic LAMMPS dump has incomplete positions: x, y and z (or xu, yu and "
+               "zu) are all needed to rotate them");
+    }
+
+    SECTION("Non-finite values of the box are rejected") {
+        // 2e308 overflows a double, and is read as infinity
+        std::string origin = general_dump("2 1 0 1\n0 3 1 2\n1 0 2.5 2e308\n",
+                                          "id type x y z\n1 1 0 0 0\n");
+        auto origin_file = Trajectory::memory_reader(origin.data(), origin.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            origin_file.read(),
+            "can not read box header in LAMMPS format: general triclinic box has a "
+            "non-finite origin"
+        );
+
+        std::string edge = general_dump("2e308 1 0 1\n0 3 1 2\n1 0 2.5 3\n",
+                                        "id type x y z\n1 1 0 0 0\n");
+        auto edge_file = Trajectory::memory_reader(edge.data(), edge.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            edge_file.read(),
+            "can not read box header in LAMMPS format: general triclinic box has "
+            "non-finite edge vectors"
+        );
+    }
+
+    SECTION("Boxes of any scale and of small volume are accepted") {
+        // edges of 1e-90: their squared lengths underflow, so they are not reported as parallel
+        // (UnitCell then reads a cell this small as infinite, as it does for any tiny cell)
+        std::string tiny = general_dump("1e-90 0 0 0\n0 1e-90 0 0\n0 0 1e-90 0\n",
+                                        "id type x y z\n1 1 0 0 0\n");
+        auto tiny_file = Trajectory::memory_reader(tiny.data(), tiny.size(), "LAMMPS");
+        CHECK_NOTHROW(tiny_file.read());
+
+        // the sines of two angles are 5e-5: the volume is 2.5e-9, which LAMMPS accepts
+        std::string small_volume = general_dump("1 0 0 0\n1 5e-5 0 0\n1 0 5e-5 0\n",
+                                                "id type x y z\n1 1 0 0 0\n");
+        auto small_file =
+            Trajectory::memory_reader(small_volume.data(), small_volume.size(), "LAMMPS");
+        CHECK(small_file.read().cell().shape() == UnitCell::TRICLINIC);
+    }
+
     SECTION("Degenerate and left-handed boxes are rejected") {
         const auto* prefix = "can not read box header in LAMMPS format: ";
         auto reject = [&](const char* rows, const char* message) {
@@ -477,13 +536,24 @@ ITEM: ATOMS id type x y z
         auto nan_file = Trajectory::memory_reader(non_finite.data(), non_finite.size(), "LAMMPS");
         CHECK_THROWS_AS(nan_file.read(), FormatError);
 
-        // values are separated by single spaces, as LAMMPS writes them: a tab is not a general box
+        // runs of spaces and tabs separate the names and values of the header and rows
         std::string tabs =
             "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\n"
-            "ITEM: BOX BOUNDS\tabc\torigin pp pp pp\n"
-            "2 1 0 1\n0 3 1 2\n1 0 2.5 3\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+            "ITEM: BOX BOUNDS abc\torigin  pp\tpp pp\n"
+            "2\t1 0 1\n0 \t3 1 2\n1 0 2.5\t3\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
         auto tab_file = Trajectory::memory_reader(tabs.data(), tabs.size(), "LAMMPS");
-        CHECK_THROWS_AS(tab_file.read(), FormatError);
+        auto tab_frame = tab_file.read();
+        CHECK(approx_eq(tab_frame.cell().matrix()[1][1], 2.8635642, 1e-6));
+
+        // the BOX BOUNDS prefix is followed by a space, as in every box header
+        std::string tab_prefix =
+            "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\n"
+            "ITEM: BOX\tBOUNDS abc origin pp pp pp\n"
+            "2 1 0 1\n0 3 1 2\n1 0 2.5 3\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+        CHECK_THROWS_AS(
+            Trajectory::memory_reader(tab_prefix.data(), tab_prefix.size(), "LAMMPS").read(),
+            FormatError
+        );
 
         // zero-length edge vector
         reject(

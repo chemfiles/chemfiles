@@ -32,8 +32,10 @@ constructor to manually specify which format to use.
   ``dump_modify triclinic/general`` are read with the restricted cell of the
   general box. Positions are measured from the box corner, velocities are rotated
   to the restricted frame, and other per-atom vectors keep their file orientation.
-  The original edge vectors and origin are in the ``lammps_general_*`` frame
-  properties. Writing uses the restricted cell only and drops these properties.
+  A position (``x y z`` or ``xu yu zu``) or a velocity (``vx vy vz``) is rotated only
+  when all its components are in the file; a partial one is an error. The original
+  edge vectors and origin are in the ``lammps_general_*`` frame properties. Writing
+  uses the restricted cell only and drops these properties.
 - **LAMMPS Data** format corresponds to LAMMPS data files, as read by the LAMMPS
   `read_data <https://lammps.sandia.gov/doc/read_data.html>`_ command.
 
