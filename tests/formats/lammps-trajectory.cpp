@@ -1,5 +1,6 @@
 // Chemfiles, a modern library for chemistry file reading and writing
 // Copyright (C) Guillaume Fraux and contributors -- BSD license
+#include <cmath>
 #include <string>
 
 #include "catch.hpp"
@@ -306,6 +307,135 @@ TEST_CASE("Read files in LAMMPS Atom format") {
             Trajectory("data/lammps/bad/items-after-atoms.lammpstrj"),
             "could not find 'ITEM: NUMBER OF ATOMS' in LAMMPS trajectory"
         );
+    }
+}
+
+// Expected values are computed independently, from the LAMMPS "Howto triclinic" formulas,
+// for the general box A = (2, 1, 0), B = (0, 3, 1), C = (1, 0, 2.5) with origin (1, 2, 3).
+// Atoms are given in the general frame and are read in the restricted frame of the cell.
+static std::string crlf(std::string text) {
+    std::string result;
+    for (char c : text) {
+        if (c == '\n') {
+            result += '\r';
+        }
+        result += c;
+    }
+    return result;
+}
+
+TEST_CASE("Read general triclinic boxes") {
+    const auto* GENERAL_BOX_ROWS =
+        "2 1 0 1\n"
+        "0 3 1 2\n"
+        "1 0 2.5 3\n";
+
+    SECTION("Unscaled coordinates and velocities") {
+        std::string content = std::string(R"(ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+2
+ITEM: BOX BOUNDS abc origin pp pp pp
+)") + GENERAL_BOX_ROWS + R"(ITEM: ATOMS id type x y z vx vy vz
+1 1 2 3 4 0.1 -0.2 0.3
+2 1 3.5 2.5 5 1 0 0.5
+)";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
+        auto matrix = frame.cell().matrix();
+        CHECK(approx_eq(matrix[0][0], 2.2360680, 1e-6));
+        CHECK(approx_eq(matrix[1][0], 1.3416408, 1e-6));
+        CHECK(approx_eq(matrix[1][1], 2.8635642, 1e-6));
+        CHECK(approx_eq(matrix[2][0], 0.8944272, 1e-6));
+        CHECK(approx_eq(matrix[2][1], 0.4539797, 1e-6));
+        CHECK(approx_eq(matrix[2][2], 2.4987802, 1e-6));
+
+        auto positions = frame.positions();
+        CHECK(approx_eq(positions[0], Vector3D(3.1304952, 3.0730933, 3.1234752), 1e-6));
+        CHECK(approx_eq(positions[1], Vector3D(4.2485292, 2.3746630, 4.4509522), 1e-6));
+        auto velocities = *frame.velocities();
+        CHECK(approx_eq(velocities[0], Vector3D(0.0, -0.1047645, 0.3591997), 1e-6));
+        CHECK(approx_eq(velocities[1], Vector3D(0.8944272, -0.2444506, 0.6246950), 1e-6));
+
+        CHECK(approx_eq(frame.get("lammps_general_a")->as_vector3d(), Vector3D(2, 1, 0), 1e-12));
+        CHECK(approx_eq(frame.get("lammps_general_b")->as_vector3d(), Vector3D(0, 3, 1), 1e-12));
+        CHECK(approx_eq(frame.get("lammps_general_c")->as_vector3d(), Vector3D(1, 0, 2.5), 1e-12));
+        CHECK(approx_eq(frame.get("lammps_general_origin")->as_vector3d(), Vector3D(1, 2, 3), 1e-12));
+
+        // the stored box gives back the file's Cartesian values: P = R^T P_restricted
+        auto a = frame.get("lammps_general_a")->as_vector3d();
+        auto b = frame.get("lammps_general_b")->as_vector3d();
+        auto c = frame.get("lammps_general_c")->as_vector3d();
+        double length_a = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+        Vector3D e1(a[0] / length_a, a[1] / length_a, a[2] / length_a);
+        double along = b[0] * e1[0] + b[1] * e1[1] + b[2] * e1[2];
+        Vector3D in_plane(b[0] - along * e1[0], b[1] - along * e1[1], b[2] - along * e1[2]);
+        double length_plane = std::sqrt(in_plane[0] * in_plane[0] + in_plane[1] * in_plane[1] + in_plane[2] * in_plane[2]);
+        Vector3D e2(in_plane[0] / length_plane, in_plane[1] / length_plane, in_plane[2] / length_plane);
+        Vector3D e3(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]);
+        auto back = [&](const Vector3D& p) {
+            return Vector3D(
+                e1[0] * p[0] + e2[0] * p[1] + e3[0] * p[2],
+                e1[1] * p[0] + e2[1] * p[1] + e3[1] * p[2],
+                e1[2] * p[0] + e2[2] * p[1] + e3[2] * p[2]
+            );
+        };
+        CHECK(approx_eq(back(positions[0]), Vector3D(2, 3, 4), 1e-9));
+        CHECK(approx_eq(back(positions[1]), Vector3D(3.5, 2.5, 5), 1e-9));
+        CHECK(approx_eq(back(velocities[0]), Vector3D(0.1, -0.2, 0.3), 1e-9));
+    }
+
+    SECTION("Scaled coordinates, without flags, with CRLF line endings") {
+        std::string content = crlf(std::string(R"(ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+2
+ITEM: BOX BOUNDS abc origin
+)") + GENERAL_BOX_ROWS + R"(ITEM: ATOMS id type xs ys zs
+1 1 0.25 0.5 0.75
+2 1 0.5 0.25 0.1
+)");
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        auto positions = frame.positions();
+        CHECK(approx_eq(positions[0], Vector3D(3.6895122, 4.0770869, 4.2166916), 1e-6));
+        CHECK(approx_eq(positions[1], Vector3D(3.3317413, 3.0661090, 2.5924844), 1e-6));
+        CHECK(approx_eq(frame.cell().matrix()[2][2], 2.4987802, 1e-6));
+    }
+
+    SECTION("Image flags are applied in the restricted frame") {
+        std::string content = std::string(R"(ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+1
+ITEM: BOX BOUNDS abc origin pp pp pp
+)") + GENERAL_BOX_ROWS + R"(ITEM: ATOMS id type x y z ix iy iz
+1 1 2 3 4 1 0 -1
+)";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        auto positions = frame.positions();
+        CHECK(approx_eq(positions[0], Vector3D(4.4721360, 2.6191136, 0.6246950), 1e-6));
+    }
+
+    SECTION("Errors") {
+        std::string content = std::string(R"(ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+1
+ITEM: BOX BOUNDS abc origin pp pp pp
+1 0 0
+0 1 0
+0 0 1
+ITEM: ATOMS id type x y z
+1 1 0 0 0
+)");
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        CHECK_THROWS_AS(file.read(), FormatError);
     }
 }
 

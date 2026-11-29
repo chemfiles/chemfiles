@@ -59,6 +59,76 @@ static optional<std::string_view> get_item(std::string_view line) {
     return trim(splitted[1]);
 }
 
+// "BOX BOUNDS abc origin ..." is a general triclinic box (dump_modify triclinic/general).
+// Tokens are separated by any whitespace; boundary flags may follow.
+static bool is_general_triclinic_bounds(std::string_view item) {
+    const char* whitespace = " \t\r\n";
+    std::vector<std::string_view> tokens;
+    auto begin = item.find_first_not_of(whitespace);
+    while (begin != std::string_view::npos) {
+        auto end = item.find_first_of(whitespace, begin);
+        tokens.push_back(item.substr(begin, end - begin));
+        if (end == std::string_view::npos) {
+            break;
+        }
+        begin = item.find_first_not_of(whitespace, end);
+    }
+    return tokens.size() >= 4 && tokens[0] == "BOX" && tokens[1] == "BOUNDS" &&
+           tokens[2] == "abc" && tokens[3] == "origin";
+}
+
+static double dot3(const Vector3D& a, const Vector3D& b) {
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static Vector3D cross3(const Vector3D& a, const Vector3D& b) {
+    return Vector3D(
+        a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]
+    );
+}
+
+// Rotation from the general triclinic frame of the file to the restricted frame of the
+// cell, as in LAMMPS "Howto triclinic": e1 is along A, e2 is in the plane of A and B,
+// and e3 = e1 x e2. The rows of the matrix are e1, e2 and e3, so that A, B and C map
+// onto a lower-triangular cell.
+static Matrix3D general_to_restricted(const Vector3D& a, const Vector3D& b, const Vector3D& c) {
+    double length_a = std::sqrt(dot3(a, a));
+    auto e1 = Vector3D(a[0] / length_a, a[1] / length_a, a[2] / length_a);
+    double along = dot3(b, e1);
+    auto in_plane = Vector3D(b[0] - along * e1[0], b[1] - along * e1[1], b[2] - along * e1[2]);
+    double length_in_plane = std::sqrt(dot3(in_plane, in_plane));
+    auto e2 = Vector3D(in_plane[0] / length_in_plane, in_plane[1] / length_in_plane,
+                       in_plane[2] / length_in_plane);
+    auto e3 = cross3(e1, e2);
+
+    auto rotation = Matrix3D::unit();
+    for (size_t j = 0; j < 3; ++j) {
+        rotation[0][j] = e1[j];
+        rotation[1][j] = e2[j];
+        rotation[2][j] = e3[j];
+    }
+    return rotation;
+}
+
+static Vector3D rotate3(const Matrix3D& rotation, const Vector3D& v) {
+    Vector3D result;
+    for (size_t i = 0; i < 3; ++i) {
+        result[i] = rotation[i][0] * v[0] + rotation[i][1] * v[1] + rotation[i][2] * v[2];
+    }
+    return result;
+}
+
+// The rotation of a frame read from a general triclinic dump, if it is one
+static optional<Matrix3D> general_frame_rotation(const Frame& frame) {
+    auto a = frame.get("lammps_general_a");
+    if (!a) {
+        return nullopt;
+    }
+    auto b = frame.get("lammps_general_b");
+    auto c = frame.get("lammps_general_c");
+    return general_to_restricted(a->as_vector3d(), b->as_vector3d(), c->as_vector3d());
+}
+
 std::array<double, 3> LAMMPSTrajectoryFormat::read_cell(Frame& frame) {
     auto line = file_.readline();
     auto item = get_item(line);
@@ -66,6 +136,48 @@ std::array<double, 3> LAMMPSTrajectoryFormat::read_cell(Frame& frame) {
         if (!item) {
             throw format_error("expected an ITEM entry in LAMMPS format, got '{}'", line);
         }
+        if (is_general_triclinic_bounds(*item)) {
+            // three rows of an edge vector and one component of the origin each
+            std::array<Vector3D, 3> edges;
+            std::array<double, 3> origin_general;
+            for (size_t row = 0; row < 3; ++row) {
+                line = file_.readline();
+                auto values = split(line, ' ');
+                if (values.size() != 4) {
+                    throw format_error(
+                        "incomplete box dimensions in LAMMPS format, expected 4 but got {}",
+                        values.size());
+                }
+                edges[row] = Vector3D(
+                    parse<double>(values[0]), parse<double>(values[1]), parse<double>(values[2])
+                );
+                origin_general[row] = parse<double>(values[3]);
+            }
+
+            auto origin_vector = Vector3D(origin_general[0], origin_general[1], origin_general[2]);
+            auto rotation = general_to_restricted(edges[0], edges[1], edges[2]);
+            auto a = rotate3(rotation, edges[0]);
+            auto b = rotate3(rotation, edges[1]);
+            auto c = rotate3(rotation, edges[2]);
+            auto matrix = Matrix3D::unit();
+            matrix[0][0] = a[0];
+            matrix[1][0] = b[0];
+            matrix[1][1] = b[1];
+            matrix[2][0] = c[0];
+            matrix[2][1] = c[1];
+            matrix[2][2] = c[2];
+            frame.set_cell(UnitCell(matrix));
+
+            // keep the original box, so that the orientation can be recovered
+            frame.set("lammps_general_a", edges[0]);
+            frame.set("lammps_general_b", edges[1]);
+            frame.set("lammps_general_c", edges[2]);
+            frame.set("lammps_general_origin", origin_vector);
+
+            auto origin_restricted = rotate3(rotation, origin_vector);
+            return {origin_restricted[0], origin_restricted[1], origin_restricted[2]};
+        }
+
         auto splitted = split(*item, ' ');
         if (splitted[0] == "BOX" && splitted[1] == "BOUNDS") {
             auto matrix = Matrix3D::unit();
@@ -527,6 +639,21 @@ void LAMMPSTrajectoryFormat::read_next(Frame& frame) {
                 break;
             default:
                 unreachable();
+            }
+        }
+    }
+
+    // general triclinic files give the Cartesian vectors in the general frame: rotate them
+    // to the restricted frame of the cell. Scaled positions need no rotation.
+    if (auto rotation = general_frame_rotation(frame)) {
+        if (use_pos_repr != SCALED && use_pos_repr != SCALED_UNWRAPPED) {
+            for (size_t i = 0; i < natoms; ++i) {
+                positions[i] = rotate3(*rotation, positions[i]);
+            }
+        }
+        if (velocities) {
+            for (size_t i = 0; i < natoms; ++i) {
+                (*velocities)[i] = rotate3(*rotation, (*velocities)[i]);
             }
         }
     }
