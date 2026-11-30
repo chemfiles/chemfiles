@@ -5,6 +5,17 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Next Release (current master)
 
+### Changes in supported formats
+
+- Added read support for LAMMPS trajectory files written with
+  `dump_modify triclinic/general` (`ITEM: BOX BOUNDS abc origin`). The cell is the
+  restricted cell of the general box. Positions are measured from the box corner,
+  as LAMMPS does, and velocities are rotated to the restricted frame. The original
+  edge vectors and origin are stored in the `lammps_general_a`,
+  `lammps_general_b`, `lammps_general_c` and `lammps_general_origin` frame
+  properties. Writing is unchanged: it writes the restricted cell and drops these
+  properties, so a write-read round trip does not keep the general box.
+
 ## 0.11.0 (6 Oct 2025)
 
 ### Deprecation and removals

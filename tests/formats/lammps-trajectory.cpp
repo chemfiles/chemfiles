@@ -1,5 +1,6 @@
 // Chemfiles, a modern library for chemistry file reading and writing
 // Copyright (C) Guillaume Fraux and contributors -- BSD license
+#include <cmath>
 #include <string>
 
 #include "catch.hpp"
@@ -306,6 +307,358 @@ TEST_CASE("Read files in LAMMPS Atom format") {
             Trajectory("data/lammps/bad/items-after-atoms.lammpstrj"),
             "could not find 'ITEM: NUMBER OF ATOMS' in LAMMPS trajectory"
         );
+    }
+}
+
+// A general triclinic box (dump_modify triclinic/general) with edge vectors A, B, C and origin O.
+// Expected values are computed independently in Python from the LAMMPS convention: the box
+// corner is O, and a general position P is P_restricted = O + R (P - O), with R the rotation
+// built from A, B and C ("Howto triclinic"). Scaled coordinates are measured from O.
+static std::string crlf(std::string text) {
+    std::string result;
+    for (char c : text) {
+        if (c == '\n') {
+            result += '\r';
+        }
+        result += c;
+    }
+    return result;
+}
+
+// the general box of the tests: A = (2, 1, 0), B = (0, 3, 1), C = (1, 0, 2.5), O = (1, 2, 3)
+static const char* GENERAL_BOX_ROWS = "2 1 0 1\n0 3 1 2\n1 0 2.5 3\n";
+
+// one snapshot: the atoms are the rows of `atoms` after its header line
+// `flags` are the boundary flags after "abc origin", as LAMMPS writes them
+static std::string general_dump(
+    const std::string& header_rows, const std::string& atoms, const std::string& flags = " pp pp pp"
+) {
+    size_t natoms = 0;
+    for (char c : atoms) {
+        natoms += (c == '\n') ? 1 : 0;
+    }
+    natoms -= 1;
+    return "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n" + std::to_string(natoms) +
+           "\nITEM: BOX BOUNDS abc origin" + flags + "\n" + header_rows + "ITEM: ATOMS " + atoms;
+}
+
+TEST_CASE("Read general triclinic boxes") {
+    SECTION("Unscaled coordinates and velocities") {
+        std::string content = general_dump(GENERAL_BOX_ROWS, R"(id type x y z vx vy vz
+1 1 2 3 4 0.1 -0.2 0.3
+2 1 3.5 2.5 5 1 0 0.5
+)");
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
+        auto matrix = frame.cell().matrix();
+        CHECK(approx_eq(matrix[0][0], 2.2360680, 1e-6));
+        CHECK(approx_eq(matrix[1][0], 1.3416408, 1e-6));
+        CHECK(approx_eq(matrix[1][1], 2.8635642, 1e-6));
+        CHECK(approx_eq(matrix[2][0], 0.8944272, 1e-6));
+        CHECK(approx_eq(matrix[2][1], 0.4539797, 1e-6));
+        CHECK(approx_eq(matrix[2][2], 2.4987802, 1e-6));
+
+        auto positions = frame.positions();
+        CHECK(approx_eq(positions[0], Vector3D(2.3416408, 2.7682733, 3.7808688), 1e-6));
+        CHECK(approx_eq(positions[1], Vector3D(3.4596748, 2.0698430, 5.1083458), 1e-6));
+        auto velocities = *frame.velocities();
+        CHECK(approx_eq(velocities[0], Vector3D(0.0, -0.1047645, 0.3591997), 1e-6));
+        CHECK(approx_eq(velocities[1], Vector3D(0.8944272, -0.2444506, 0.6246950), 1e-6));
+
+        auto a = frame.get("lammps_general_a")->as_vector3d();
+        auto b = frame.get("lammps_general_b")->as_vector3d();
+        auto c = frame.get("lammps_general_c")->as_vector3d();
+        auto origin = frame.get("lammps_general_origin")->as_vector3d();
+        CHECK(approx_eq(a, Vector3D(2, 1, 0), 1e-12));
+        CHECK(approx_eq(b, Vector3D(0, 3, 1), 1e-12));
+        CHECK(approx_eq(c, Vector3D(1, 0, 2.5), 1e-12));
+        CHECK(approx_eq(origin, Vector3D(1, 2, 3), 1e-12));
+
+        // the rotation of the restricted frame, rebuilt from the stored box: P = O + R^T (P_r - O)
+        auto e1 = a * (1.0 / a.norm());
+        auto in_plane = b - e1 * dot(b, e1);
+        auto e2 = in_plane * (1.0 / in_plane.norm());
+        auto e3 = cross(e1, e2);
+        auto to_general = [&](const Vector3D& p) {
+            auto d = p - origin;
+            return origin + e1 * d[0] + e2 * d[1] + e3 * d[2];
+        };
+        CHECK(approx_eq(to_general(positions[0]), Vector3D(2, 3, 4), 1e-9));
+        CHECK(approx_eq(to_general(positions[1]), Vector3D(3.5, 2.5, 5), 1e-9));
+        CHECK(approx_eq(velocities[0], Vector3D(0.0, -0.1047645, 0.3591997), 1e-6));
+    }
+
+    SECTION("Scaled coordinates, without flags, with CRLF line endings") {
+        std::string content = crlf(general_dump(GENERAL_BOX_ROWS, R"(id type xs ys zs
+1 1 0.25 0.5 0.75
+2 1 0.5 0.25 0.1
+)", ""));
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        auto positions = frame.positions();
+        CHECK(approx_eq(positions[0], Vector3D(2.9006578, 3.7722669, 4.8740851), 1e-6));
+        CHECK(approx_eq(positions[1], Vector3D(2.5428869, 2.7612890, 3.2498780), 1e-6));
+        CHECK(approx_eq(frame.cell().matrix()[2][2], 2.4987802, 1e-6));
+    }
+
+    SECTION("Image flags are applied in the restricted frame") {
+        std::string content = general_dump(GENERAL_BOX_ROWS, R"(id type x y z ix iy iz
+1 1 2 3 4 1 0 -1
+)");
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(approx_eq(frame.positions()[0], Vector3D(3.6832816, 2.3142936, 1.2820886), 1e-6));
+    }
+
+    SECTION("Unwrapped coordinates xu and scaled unwrapped xsu") {
+        // xu is absolute and general: rotated like x; xsu already counts the image
+        // (so the image flags do not add to it)
+        std::string unwrapped = general_dump(GENERAL_BOX_ROWS, R"(id type xu yu zu ix iy iz
+1 1 2 3 4 1 0 -1
+)");
+        auto file = Trajectory::memory_reader(unwrapped.data(), unwrapped.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(approx_eq(frame.positions()[0], Vector3D(2.3416408, 2.7682733, 3.7808688), 1e-6));
+
+        std::string scaled = general_dump(GENERAL_BOX_ROWS, R"(id type xsu ysu zsu ix iy iz
+1 1 0.25 0.5 0.75 1 0 -1
+)");
+        auto file_scaled = Trajectory::memory_reader(scaled.data(), scaled.size(), "LAMMPS");
+        auto frame_scaled = file_scaled.read();
+        CHECK(approx_eq(
+            frame_scaled.positions()[0], Vector3D(2.9006578, 3.7722669, 4.8740851), 1e-6
+        ));
+    }
+
+    SECTION("Complete representations are preferred in the order xu, xsu, x, xs") {
+        // each representation holds different values; a dump with them all must read the one
+        // that comes first in the order, which is the same as with that representation alone
+        auto positions_of = [](const std::string& columns, const std::string& row) {
+            std::string content = general_dump(GENERAL_BOX_ROWS, columns + "\n" + row + "\n");
+            auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+            return file.read().positions()[0];
+        };
+        const auto* all = "id type x y z xs ys zs xu yu zu xsu ysu zsu";
+        const auto* all_values = "1 1 2 3 4 0.25 0.5 0.75 5 6 7 0.1 0.2 0.3";
+        auto from_all = positions_of(all, all_values);
+
+        CHECK(approx_eq(from_all, positions_of("id type xu yu zu", "1 1 5 6 7"), 1e-9));
+
+        CHECK(approx_eq(
+            positions_of("id type x y z xs ys zs xsu ysu zsu",
+                         "1 1 2 3 4 0.25 0.5 0.75 0.1 0.2 0.3"),
+            positions_of("id type xsu ysu zsu", "1 1 0.1 0.2 0.3"), 1e-9
+        ));
+        CHECK(approx_eq(
+            positions_of("id type x y z xs ys zs", "1 1 2 3 4 0.25 0.5 0.75"),
+            positions_of("id type x y z", "1 1 2 3 4"), 1e-9
+        ));
+        // the four representations hold different positions, so the checks above are not vacuous
+        CHECK(!approx_eq(positions_of("id type x y z", "1 1 2 3 4"),
+                         positions_of("id type xu yu zu", "1 1 5 6 7"), 1e-6));
+    }
+
+    SECTION("Mixed snapshots: a general and then a restricted box") {
+        std::string content = general_dump(GENERAL_BOX_ROWS, R"(id type x y z
+1 1 2 3 4
+2 1 3.5 2.5 5
+)") + R"(ITEM: TIMESTEP
+1
+ITEM: NUMBER OF ATOMS
+2
+ITEM: BOX BOUNDS pp pp pp
+0 10
+0 20
+0 30
+ITEM: ATOMS id type x y z
+1 1 1 2 3
+2 1 4 5 6
+)";
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        CHECK(file.size() == 2);
+        auto general = file.read();
+        CHECK(general.get("lammps_general_a"));
+        CHECK(general.cell().shape() == UnitCell::TRICLINIC);
+
+        // the restricted snapshot is read as it is: no rotation, no stale general box
+        auto restricted = file.read();
+        CHECK(!restricted.get("lammps_general_a"));
+        CHECK(restricted.cell().shape() == UnitCell::ORTHORHOMBIC);
+        CHECK(approx_eq(restricted.cell().lengths(), Vector3D(10, 20, 30), 1e-9));
+        CHECK(approx_eq(restricted.positions()[0], Vector3D(1, 2, 3), 1e-12));
+        CHECK(approx_eq(restricted.positions()[1], Vector3D(4, 5, 6), 1e-12));
+    }
+
+    SECTION("Positions and velocities are rotated only when they are complete") {
+        // no position columns: there is nothing to rotate, the positions stay as upstream has them
+        std::string no_positions = general_dump(GENERAL_BOX_ROWS, "id type\n1 1\n2 1\n");
+        auto file = Trajectory::memory_reader(no_positions.data(), no_positions.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(approx_eq(frame.positions()[0], Vector3D(0, 0, 0), 1e-12));
+        CHECK(approx_eq(frame.positions()[1], Vector3D(0, 0, 0), 1e-12));
+
+        // a partial velocity or position cannot be rotated
+        auto reject = [](const std::string& atoms, const std::string& row, const char* message) {
+            std::string content = general_dump(GENERAL_BOX_ROWS, atoms + row);
+            auto partial = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+            CHECK_THROWS_WITH(partial.read(), message);
+        };
+        reject("id type x y z vx\n", "1 1 0 0 0 0\n",
+               "general triclinic LAMMPS dump has incomplete velocities: vx, vy and vz are all "
+               "needed to rotate them");
+        reject("id type x y\n", "1 1 0 0\n",
+               "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, "
+               "xs ys zs or xsu ysu zsu, each with its three distinct axes");
+        // a column repeated in the file is still one axis: `x y x` has no z
+        reject("id type x y x\n", "1 1 2 3 4\n",
+               "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, "
+               "xs ys zs or xsu ysu zsu, each with its three distinct axes");
+
+        // the representation is one whose three distinct axes are all in the file: the complete
+        // x y z is read, not the four scaled columns, which are not complete
+        std::string mixed = general_dump(
+            GENERAL_BOX_ROWS, "id type x y z xs xs xs xs\n1 1 2 3 4 0.25 0.25 0.25 0.25\n"
+        );
+        auto mixed_file = Trajectory::memory_reader(mixed.data(), mixed.size(), "LAMMPS");
+        CHECK(approx_eq(
+            mixed_file.read().positions()[0], Vector3D(2.3416408, 2.7682733, 3.7808688), 1e-6
+        ));
+
+        // no representation is complete: a repeated column is not an axis
+        std::string incomplete = general_dump(
+            GENERAL_BOX_ROWS, "id type x y xs xs xs xs\n1 1 2 3 0.25 0.25 0.25 0.25\n"
+        );
+        auto incomplete_file =
+            Trajectory::memory_reader(incomplete.data(), incomplete.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            incomplete_file.read(),
+            "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, "
+            "xs ys zs or xsu ysu zsu, each with its three distinct axes"
+        );
+
+        // a repeated velocity column does not hide a complete vx vy vz: the velocity is rotated
+        std::string repeated = general_dump(
+            GENERAL_BOX_ROWS, "id type x y z vx vy vz vx\n1 1 2 3 4 0.1 -0.2 0.3 0.1\n"
+        );
+        auto repeated_file = Trajectory::memory_reader(repeated.data(), repeated.size(), "LAMMPS");
+        auto repeated_frame = repeated_file.read();
+        CHECK(approx_eq(
+            repeated_frame.velocities()->at(0), Vector3D(0.0, -0.1047645, 0.3591997), 1e-6
+        ));
+    }
+
+    SECTION("Non-finite values of the box are rejected") {
+        // 2e308 overflows a double, and is read as infinity
+        std::string origin = general_dump("2 1 0 1\n0 3 1 2\n1 0 2.5 2e308\n",
+                                          "id type x y z\n1 1 0 0 0\n");
+        auto origin_file = Trajectory::memory_reader(origin.data(), origin.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            origin_file.read(),
+            "can not read box header in LAMMPS format: general triclinic box has a "
+            "non-finite origin"
+        );
+
+        std::string edge = general_dump("2e308 1 0 1\n0 3 1 2\n1 0 2.5 3\n",
+                                        "id type x y z\n1 1 0 0 0\n");
+        auto edge_file = Trajectory::memory_reader(edge.data(), edge.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            edge_file.read(),
+            "can not read box header in LAMMPS format: general triclinic box has "
+            "non-finite edge vectors"
+        );
+    }
+
+    SECTION("Tiny edges are not reported as parallel, and small volumes are accepted") {
+        // edges of 1e-170: the squares of their components underflow to zero, so a length taken
+        // from the raw edge would be zero and the edges would look parallel. The reader normalizes
+        // them first and accepts the box; UnitCell then reads a cell this small as infinite, and
+        // its matrix as zero
+        std::string tiny = general_dump("1e-170 0 0 0\n0 1e-170 0 0\n0 0 1e-170 0\n",
+                                        "id type x y z\n1 1 0 0 0\n");
+        auto tiny_file = Trajectory::memory_reader(tiny.data(), tiny.size(), "LAMMPS");
+        auto tiny_frame = tiny_file.read();
+        CHECK(tiny_frame.cell().shape() == UnitCell::INFINITE);
+        CHECK(tiny_frame.cell().matrix()[0][0] == 0.0);
+
+        // the normalized volume is the z component of the unit C: 1.1e-12 is accepted, 0.9e-12
+        // is rejected as coplanar, on either side of the 1e-12 cutoff
+        std::string above = general_dump("1 0 0 0\n0 1 0 0\n1 0 1.1e-12 0\n",
+                                         "id type x y z\n1 1 0 0 0\n");
+        auto above_file = Trajectory::memory_reader(above.data(), above.size(), "LAMMPS");
+        CHECK_NOTHROW(above_file.read());
+
+        std::string below = general_dump("1 0 0 0\n0 1 0 0\n1 0 0.9e-12 0\n",
+                                         "id type x y z\n1 1 0 0 0\n");
+        auto below_file = Trajectory::memory_reader(below.data(), below.size(), "LAMMPS");
+        CHECK_THROWS_WITH(
+            below_file.read(),
+            "can not read box header in LAMMPS format: general triclinic box edge vectors are "
+            "coplanar"
+        );
+
+        // the sines of two angles are 5e-5: the volume is 2.5e-9, which LAMMPS accepts
+        std::string small_volume = general_dump("1 0 0 0\n1 5e-5 0 0\n1 0 5e-5 0\n",
+                                                "id type x y z\n1 1 0 0 0\n");
+        auto small_file =
+            Trajectory::memory_reader(small_volume.data(), small_volume.size(), "LAMMPS");
+        CHECK(small_file.read().cell().shape() == UnitCell::TRICLINIC);
+    }
+
+    SECTION("Degenerate and left-handed boxes are rejected") {
+        const auto* prefix = "can not read box header in LAMMPS format: ";
+        auto reject = [&](const char* rows, const char* message) {
+            std::string content = general_dump(rows, "id type x y z\n1 1 0 0 0\n");
+            auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+            CHECK_THROWS_WITH(file.read(), std::string(prefix) + message);
+        };
+        // rows need four values: the edge vector and one component of the origin
+        reject(
+            "1 0 0\n0 1 0\n0 0 1\n",
+            "incomplete box dimensions in LAMMPS format, expected 4 but got 3"
+        );
+        // values must be finite
+        std::string non_finite =
+            general_dump("nan 0 0 0\n0 3 1 2\n1 0 2.5 3\n", "id type x y z\n1 1 0 0 0\n");
+        auto nan_file = Trajectory::memory_reader(non_finite.data(), non_finite.size(), "LAMMPS");
+        CHECK_THROWS_AS(nan_file.read(), FormatError);
+
+        // runs of spaces and tabs separate the names and values of the header and rows
+        std::string tabs =
+            "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\n"
+            "ITEM: BOX BOUNDS abc\torigin  pp\tpp pp\n"
+            "2\t1 0 1\n0 \t3 1 2\n1 0 2.5\t3\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+        auto tab_file = Trajectory::memory_reader(tabs.data(), tabs.size(), "LAMMPS");
+        auto tab_frame = tab_file.read();
+        CHECK(approx_eq(tab_frame.cell().matrix()[1][1], 2.8635642, 1e-6));
+
+        // the BOX BOUNDS prefix is followed by a space, as in every box header
+        std::string tab_prefix =
+            "ITEM: TIMESTEP\n0\nITEM: NUMBER OF ATOMS\n1\n"
+            "ITEM: BOX\tBOUNDS abc origin pp pp pp\n"
+            "2 1 0 1\n0 3 1 2\n1 0 2.5 3\nITEM: ATOMS id type x y z\n1 1 0 0 0\n";
+        CHECK_THROWS_AS(
+            Trajectory::memory_reader(tab_prefix.data(), tab_prefix.size(), "LAMMPS").read(),
+            FormatError
+        );
+
+        // zero-length edge vector
+        reject(
+            "0 0 0 0\n0 3 1 2\n1 0 2.5 3\n",
+            "general triclinic box has a zero-length edge vector"
+        );
+        // A and B parallel
+        reject(
+            "1 0 0 0\n2 0 0 0\n0 0 1 0\n",
+            "general triclinic box edge vectors A and B are parallel"
+        );
+        // A and B nearly parallel: 1 + 2^-52 in B, sin(A, B) ~ 1e-16
+        reject("1 1 0 0\n1.0000000000000002 1 0 0\n0 0 1 0\n",
+               "general triclinic box edge vectors A and B are parallel");
+        // A, B and C in a plane
+        reject("1 0 0 0\n0 1 0 0\n1 1 0 0\n", "general triclinic box edge vectors are coplanar");
+        // A x B points along -C
+        reject("1 0 0 0\n0 1 0 0\n0 0 -1 0\n", "general triclinic box must be right-handed");
     }
 }
 

@@ -1,6 +1,7 @@
 // Chemfiles, a modern library for chemistry file reading and writing
 // Copyright (C) Guillaume Fraux and contributors -- BSD license
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -59,13 +60,148 @@ static optional<std::string_view> get_item(std::string_view line) {
     return trim(splitted[1]);
 }
 
-std::array<double, 3> LAMMPSTrajectoryFormat::read_cell(Frame& frame) {
+// The fields of a general triclinic box header or row: runs of spaces and tabs separate them
+static std::vector<std::string_view> box_fields(std::string_view text) {
+    const std::string_view blanks = " \t";
+    std::vector<std::string_view> fields;
+    auto begin = text.find_first_not_of(blanks);
+    while (begin != std::string_view::npos) {
+        auto end = text.find_first_of(blanks, begin);
+        fields.push_back(text.substr(begin, end - begin));
+        if (end == std::string_view::npos) {
+            break;
+        }
+        begin = text.find_first_not_of(blanks, end);
+    }
+    return fields;
+}
+
+// "BOX BOUNDS abc origin ..." is a general triclinic box (dump_modify triclinic/general). As for
+// every box header, "BOX BOUNDS" is followed by a space; the names and flags after it may be
+// separated by runs of spaces and tabs.
+static bool is_general_triclinic_bounds(std::string_view item) {
+    if (item.substr(0, 10) != "BOX BOUNDS") {
+        return false;
+    }
+    auto fields = box_fields(item.substr(10));
+    return fields.size() >= 2 && fields[0] == "abc" && fields[1] == "origin";
+}
+
+// The unit vector along v. v is scaled by its largest component first, so that edges of any
+// size neither underflow nor overflow when their lengths are squared.
+static Vector3D unit_vector(const Vector3D& v) {
+    double scale = std::max({std::abs(v[0]), std::abs(v[1]), std::abs(v[2])});
+    if (scale == 0.0) {
+        throw format_error("general triclinic box has a zero-length edge vector");
+    }
+    auto scaled = Vector3D(v[0] / scale, v[1] / scale, v[2] / scale);
+    return scaled * (1.0 / scaled.norm());
+}
+
+// Rotation from the frame of a general triclinic box to the restricted frame of its cell
+// (LAMMPS "Howto triclinic"): e1 is along A, e2 is in the plane of A and B, and e3 = e1 x e2.
+// The rows of the rotation are e1, e2 and e3. The box must be right-handed (a positive
+// volume, as LAMMPS requires) and not degenerate. Two guards reject degenerate boxes: A and B
+// are parallel when the sine of their angle is at most 1e-8, and the box is coplanar when its
+// volume, in units of the edge lengths, is at most 1e-12 (round-off size).
+static Matrix3D general_to_restricted(const Vector3D& a, const Vector3D& b, const Vector3D& c) {
+    for (const auto* edge : {&a, &b, &c}) {
+        if (!std::isfinite((*edge)[0]) || !std::isfinite((*edge)[1]) ||
+            !std::isfinite((*edge)[2])) {
+            throw format_error("general triclinic box has non-finite edge vectors");
+        }
+    }
+    auto unit_a = unit_vector(a);
+    auto unit_b = unit_vector(b);
+    auto unit_c = unit_vector(c);
+    if (cross(unit_a, unit_b).norm() <= 1e-8) {
+        throw format_error("general triclinic box edge vectors A and B are parallel");
+    }
+    double volume = dot(unit_a, cross(unit_b, unit_c));
+    if (std::abs(volume) <= 1e-12) {
+        throw format_error("general triclinic box edge vectors are coplanar");
+    }
+    if (volume < 0.0) {
+        throw format_error("general triclinic box must be right-handed");
+    }
+
+    // Gram-Schmidt on the unit vectors, twice, so that e2 is orthogonal to e1 to round-off
+    auto e1 = unit_a;
+    auto e2 = unit_b;
+    for (size_t pass = 0; pass < 2; ++pass) {
+        e2 = e2 - e1 * dot(e2, e1);
+        e2 = e2 * (1.0 / e2.norm());
+    }
+    auto e3 = cross(e1, e2);
+
+    auto rotation = Matrix3D::unit();
+    for (size_t j = 0; j < 3; ++j) {
+        rotation[0][j] = e1[j];
+        rotation[1][j] = e2[j];
+        rotation[2][j] = e3[j];
+    }
+    return rotation;
+}
+
+std::array<double, 3> LAMMPSTrajectoryFormat::read_cell(
+    Frame& frame, optional<Matrix3D>& general_rotation
+) {
+    general_rotation = nullopt;
     auto line = file_.readline();
     auto item = get_item(line);
     try {
         if (!item) {
             throw format_error("expected an ITEM entry in LAMMPS format, got '{}'", line);
         }
+        if (is_general_triclinic_bounds(*item)) {
+            // three rows of an edge vector and one component of the origin each
+            std::array<Vector3D, 3> edges;
+            std::array<double, 3> origin_general;
+            for (size_t row = 0; row < 3; ++row) {
+                line = file_.readline();
+                auto values = box_fields(line);
+                if (values.size() != 4) {
+                    throw format_error(
+                        "incomplete box dimensions in LAMMPS format, expected 4 but got {}",
+                        values.size());
+                }
+                edges[row] = Vector3D(
+                    parse<double>(values[0]), parse<double>(values[1]), parse<double>(values[2])
+                );
+                origin_general[row] = parse<double>(values[3]);
+            }
+
+            for (double value : origin_general) {
+                if (!std::isfinite(value)) {
+                    throw format_error("general triclinic box has a non-finite origin");
+                }
+            }
+            auto rotation = general_to_restricted(edges[0], edges[1], edges[2]);
+            auto a = rotation * edges[0];
+            auto b = rotation * edges[1];
+            auto c = rotation * edges[2];
+            auto matrix = Matrix3D::unit();
+            matrix[0][0] = a[0];
+            matrix[1][0] = b[0];
+            matrix[1][1] = b[1];
+            matrix[2][0] = c[0];
+            matrix[2][1] = c[1];
+            matrix[2][2] = c[2];
+            frame.set_cell(UnitCell(matrix));
+            general_rotation = rotation;
+
+            // the box corner is the origin, which stays in place; keep the general box
+            // as it is in the file, for the caller
+            frame.set("lammps_general_a", edges[0]);
+            frame.set("lammps_general_b", edges[1]);
+            frame.set("lammps_general_c", edges[2]);
+            frame.set(
+                "lammps_general_origin",
+                Vector3D(origin_general[0], origin_general[1], origin_general[2])
+            );
+            return origin_general;
+        }
+
         auto splitted = split(*item, ' ');
         if (splitted[0] == "BOX" && splitted[1] == "BOUNDS") {
             auto matrix = Matrix3D::unit();
@@ -250,6 +386,49 @@ struct AtomField {
     lammps_atom_attr_t kind;
 };
 
+// The number of distinct axes of the given kinds present in the file: a column repeated in
+// the file counts once, so that `x y x` is not a complete position
+static size_t distinct_axes(
+    const std::vector<AtomField>& fields, std::initializer_list<lammps_atom_attr_t> kinds
+) {
+    size_t found = 0;
+    for (auto kind : kinds) {
+        auto same_kind = [kind](const AtomField& field) { return field.kind == kind; };
+        found += std::any_of(fields.begin(), fields.end(), same_kind) ? 1 : 0;
+    }
+    return found;
+}
+
+// The position representation of a general triclinic dump. A representation is used only when
+// its three distinct axes are all in the file, and the first complete one is taken in the order
+// detect_best_pos_representation prefers: unwrapped, scaled unwrapped, wrapped, scaled.
+static lammps_position_representation_t
+general_pos_representation(const std::vector<AtomField>& fields) {
+    auto unwrapped = distinct_axes(fields, {POSXU, POSYU, POSZU});
+    auto scaled_unwrapped = distinct_axes(fields, {POSXSU, POSYSU, POSZSU});
+    auto wrapped = distinct_axes(fields, {POSX, POSY, POSZ});
+    auto scaled = distinct_axes(fields, {POSXS, POSYS, POSZS});
+    if (unwrapped + scaled_unwrapped + wrapped + scaled == 0) {
+        return NOPOS;
+    }
+    if (unwrapped == 3) {
+        return UNWRAPPED;
+    }
+    if (scaled_unwrapped == 3) {
+        return SCALED_UNWRAPPED;
+    }
+    if (wrapped == 3) {
+        return WRAPPED;
+    }
+    if (scaled == 3) {
+        return SCALED;
+    }
+    throw format_error(
+        "general triclinic LAMMPS dump has no complete set of positions: x y z, xu yu zu, xs ys "
+        "zs or xsu ysu zsu, each with its three distinct axes"
+    );
+}
+
 static lammps_position_representation_t
 detect_best_pos_representation(const std::vector<AtomField>& fields) {
     int wrapped_count = 0;
@@ -349,7 +528,8 @@ void LAMMPSTrajectoryFormat::read_next(Frame& frame) {
     }
 
     // LAMMPS can have boxes that do not use (0,0,0) as origin
-    auto origin = read_cell(frame);
+    optional<Matrix3D> general_rotation;
+    auto origin = read_cell(frame, general_rotation);
 
     item = get_item(file_.readline());
     if (!item) {
@@ -380,6 +560,9 @@ void LAMMPSTrajectoryFormat::read_next(Frame& frame) {
         fields.push_back({std::string(atoms_item[i]), attr});
     }
     lammps_position_representation_t use_pos_repr = detect_best_pos_representation(fields);
+    if (general_rotation) {
+        use_pos_repr = general_pos_representation(fields);
+    }
 
     frame.resize(natoms);
     auto positions = frame.positions();
@@ -527,6 +710,34 @@ void LAMMPSTrajectoryFormat::read_next(Frame& frame) {
                 break;
             default:
                 unreachable();
+            }
+        }
+    }
+
+    // General triclinic files give the Cartesian vectors in the general frame. The box corner
+    // stays at the origin: P_restricted = O + R (P_general - O), and velocities are rotated.
+    // A vector can only be rotated as a whole, so its three components must all be present,
+    // and when a position or a velocity is not in the file, it is left as upstream leaves it.
+    // Scaled positions are measured from the corner, so they need no rotation.
+    if (general_rotation) {
+        auto velocity = distinct_axes(fields, {VELX, VELY, VELZ});
+        if (velocity > 0 && velocity < 3) {
+            throw format_error(
+                "general triclinic LAMMPS dump has incomplete velocities: vx, vy and vz are all "
+                "needed to rotate them"
+            );
+        }
+
+        const auto& rotation = *general_rotation;
+        auto corner = Vector3D(origin[0], origin[1], origin[2]);
+        if (use_pos_repr == WRAPPED || use_pos_repr == UNWRAPPED) {
+            for (size_t i = 0; i < natoms; ++i) {
+                positions[i] = corner + rotation * (positions[i] - corner);
+            }
+        }
+        if (velocity == 3) {
+            for (size_t i = 0; i < natoms; ++i) {
+                (*velocities)[i] = rotation * (*velocities)[i];
             }
         }
     }
