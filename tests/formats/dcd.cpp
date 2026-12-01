@@ -2,9 +2,11 @@
 // Copyright (C) Guillaume Fraux and contributors -- BSD license
 
 #include <cstring>
+#include <fstream>
 
 #include "catch.hpp"
 #include "helpers.hpp"
+#include "memory-helpers.hpp"
 #include "chemfiles.hpp"
 
 using namespace chemfiles;
@@ -546,5 +548,69 @@ TEST_CASE("DCD timestep round-trip") {
         auto frame = check.read_at(0);
         CHECK_FALSE(frame.get("time"));
         CHECK_FALSE(frame.get("simulation_step"));
+    }
+}
+
+
+TEST_CASE("Read DCD files from memory") {
+    check_memory_read("data/dcd/water.dcd", "DCD");
+    check_memory_read("data/dcd/triclinic-octane-vectors.dcd", "DCD");
+    check_memory_read("data/dcd/mrmd_h2so4-64bit-le.dcd", "DCD");
+    check_memory_read("data/dcd/mrmd_h2so4-32bit-be.dcd", "DCD");
+    check_memory_read("data/dcd/mrmd_h2so4-64bit-be.dcd", "DCD");
+}
+
+TEST_CASE("Read invalid DCD files from memory") {
+    SECTION("empty buffer") {
+        CHECK_THROWS_AS(Trajectory::memory_reader("", 0, "DCD"), chemfiles::FormatError);
+    }
+
+    SECTION("short buffer") {
+        auto content = read_binary_file("data/dcd/water.dcd");
+        auto data = reinterpret_cast<const char*>(content.data());
+        CHECK_THROWS_AS(Trajectory::memory_reader(data, 6, "DCD"), chemfiles::FormatError);
+    }
+
+    SECTION("garbage buffer") {
+        std::string garbage(256, 'x');
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(garbage.data(), garbage.size(), "DCD"),
+            "unable to open '<in memory>': this is not a DCD file, first 8 bytes are 0x78787878 0x78787878"
+        );
+    }
+}
+
+TEST_CASE("Malformed DCD files") {
+    auto content = read_binary_file("data/dcd/water.dcd");
+    const auto* data = reinterpret_cast<const char*>(content.data());
+
+    SECTION("too short to hold a header") {
+        auto filename = NamedTempPath(".dcd");
+        {
+            std::ofstream file(filename, std::ios::binary);
+            file.write(data, 6);
+        }
+
+        CHECK_THROWS_AS(Trajectory(filename), chemfiles::FormatError);
+        CHECK_THROWS_AS(Trajectory::memory_reader(data, 6, "DCD"), chemfiles::FormatError);
+
+        // the error names the file, as it does on upstream
+        const std::string path = filename;
+        try {
+            auto trajectory = Trajectory(filename);
+        } catch (const chemfiles::FormatError& error) {
+            CHECK(std::string(error.what()).rfind("unable to open '" + path + "'", 0) == 0);
+        }
+    }
+
+    SECTION("truncated after the header probe") {
+        auto filename = NamedTempPath(".dcd");
+        {
+            std::ofstream file(filename, std::ios::binary);
+            file.write(data, 100);
+        }
+
+        CHECK_THROWS_AS(Trajectory(filename), chemfiles::FileError);
+        CHECK_THROWS_AS(Trajectory::memory_reader(data, 100, "DCD"), chemfiles::FileError);
     }
 }
