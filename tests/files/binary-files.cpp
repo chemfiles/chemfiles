@@ -4,7 +4,11 @@
 #include "helpers.hpp"
 
 #include "chemfiles/files/BinaryFile.hpp"
+#include "chemfiles/files/MemoryBuffer.hpp"
 #include "chemfiles/Error.hpp"
+
+#include <limits>
+#include <memory>
 using namespace chemfiles;
 
 #define CHECK_BINARY_ARRAY(_array_)  \
@@ -364,16 +368,160 @@ TEST_CASE("Write binary files") {
     }
 }
 
-TEST_CASE("Moved binary files keep their path") {
-    auto original = LittleEndianFile("data/misc/little-endian.dat", File::Mode::READ);
-    auto moved = std::make_unique<LittleEndianFile>(std::move(original));
+TEST_CASE("Read binary files from memory") {
+    SECTION("big endian") {
+        auto content = read_binary_file("data/misc/big-endian.dat");
+        auto memory = std::make_shared<MemoryBuffer>(reinterpret_cast<const char*>(content.data()), content.size());
+        auto file = BigEndianFile(memory, File::Mode::READ);
+        CHECK(file.file_size() == 454);
+        check_read_binary_file(file);
+        check_read_skip_binary_file(file);
+    }
 
-    CHECK(moved->path() == "data/misc/little-endian.dat");
-    CHECK(moved->file_size() == 454);
-    // the file is 454 bytes long
-    moved->seek(450);
-    char buffer[8] = {0};
-    CHECK_THROWS(moved->read_char(buffer, 8));
+    SECTION("little endian") {
+        auto content = read_binary_file("data/misc/little-endian.dat");
+        auto memory = std::make_shared<MemoryBuffer>(reinterpret_cast<const char*>(content.data()), content.size());
+        auto file = LittleEndianFile(memory, File::Mode::READ);
+        CHECK(file.file_size() == 454);
+        check_read_binary_file(file);
+        check_read_skip_binary_file(file);
+    }
+}
+
+TEST_CASE("Seek, skip and read past the end of binary files in memory") {
+    const char content[] = "0123456789";
+    auto memory = std::make_shared<MemoryBuffer>(content, 10);
+    auto file = BigEndianFile(memory, File::Mode::READ);
+
+    CHECK(file.path() == "<in memory>");
+    CHECK(file.file_size() == 10);
+    CHECK(file.tell() == 0);
+
+    char buffer[4] = {0};
+    file.read_char(buffer, 4);
+    CHECK(std::string(buffer, 4) == "0123");
+    CHECK(file.tell() == 4);
+
+    file.skip(2);
+    CHECK(file.tell() == 6);
+    file.read_char(buffer, 2);
+    CHECK(std::string(buffer, 2) == "67");
+    CHECK(file.tell() == 8);
+
+    file.seek(1);
+    CHECK(file.tell() == 1);
+    CHECK(file.read_single_char() == '1');
+
+    // reading the last byte is fine
+    file.seek(9);
+    CHECK(file.read_single_char() == '9');
+    CHECK(file.tell() == 10);
+
+    // reading past the end fails, and does not move the position
+    CHECK_THROWS_WITH(
+        file.read_char(buffer, 1),
+        "failed to read 1 bytes from the file at '<in memory>': reached end of file"
+    );
+    CHECK(file.tell() == 10);
+
+    file.seek(8);
+    CHECK_THROWS_WITH(
+        file.read_char(buffer, 4),
+        "failed to read 4 bytes from the file at '<in memory>': reached end of file"
+    );
+    CHECK(file.tell() == 8);
+
+    // seeking past the end is allowed, but reading there is not
+    file.seek(20);
+    CHECK(file.tell() == 20);
+    CHECK(file.file_size() == 10);
+    CHECK_THROWS(file.read_single_char());
+}
+
+TEST_CASE("Write to binary files in memory") {
+    const char content[] = "0123456789";
+    auto memory = std::make_shared<MemoryBuffer>(content, 10);
+
+    CHECK_THROWS_WITH(
+        BigEndianFile(memory, File::Mode::WRITE),
+        "cannot write (mode 'w') to a binary file in memory"
+    );
+    CHECK_THROWS_WITH(
+        LittleEndianFile(memory, File::Mode::APPEND),
+        "cannot append (mode 'a') to a binary file in memory"
+    );
+}
+
+TEST_CASE("Skip past the end of binary files in memory") {
+    const char content[] = "0123456789";
+    auto memory = std::make_shared<MemoryBuffer>(content, 10);
+    auto file = BigEndianFile(memory, File::Mode::READ);
+
+    file.seek(5);
+    // saturates instead of wrapping around, so that the next read still fails
+    file.skip(std::numeric_limits<uint64_t>::max());
+    CHECK(file.tell() == std::numeric_limits<uint64_t>::max());
+    CHECK_THROWS_WITH(
+        file.read_single_char(),
+        "failed to read 1 bytes from the file at '<in memory>': reached end of file"
+    );
+}
+
+TEST_CASE("Read from an empty binary file in memory") {
+    auto memory = std::make_shared<MemoryBuffer>(static_cast<const char*>(nullptr), 0);
+    auto file = LittleEndianFile(memory, File::Mode::READ);
+
+    CHECK(file.file_size() == 0);
+    // reading zero bytes never fails, even without a valid source
+    CHECK_NOTHROW(file.read_char(nullptr, 0));
+    CHECK(file.tell() == 0);
+
+    CHECK_THROWS_WITH(
+        file.read_single_char(),
+        "failed to read 1 bytes from the file at '<in memory>': reached end of file"
+    );
+}
+
+TEST_CASE("Move a memory reader over a file reader") {
+    auto file = LittleEndianFile("data/misc/little-endian.dat", File::Mode::READ);
+
+    const char content[] = "abcd";
+    auto memory = std::make_shared<MemoryBuffer>(content, 4);
+    // the reader has a nonzero cursor when it is moved
+    auto reader = LittleEndianFile(memory, File::Mode::READ);
+    reader.seek(1);
+    file = std::move(reader);
+    CHECK(file.path() == "<in memory>");
+    CHECK(file.file_size() == 4);
+    CHECK(file.read_single_char() == 'b');
+}
+
+TEST_CASE("Moved binary files keep their path") {
+    SECTION("in memory") {
+        const char content[] = "0123";
+        auto memory = std::make_shared<MemoryBuffer>(content, 4);
+        auto original = LittleEndianFile(memory, File::Mode::READ);
+        auto moved = std::make_unique<LittleEndianFile>(std::move(original));
+
+        CHECK(moved->path() == "<in memory>");
+        char buffer[8] = {0};
+        CHECK_THROWS_WITH(
+            moved->read_char(buffer, 8),
+            "failed to read 8 bytes from the file at '<in memory>': reached end of file"
+        );
+    }
+
+    SECTION("file") {
+        auto original = LittleEndianFile("data/misc/little-endian.dat", File::Mode::READ);
+        auto moved = std::make_unique<LittleEndianFile>(std::move(original));
+
+        CHECK(moved->path() == "data/misc/little-endian.dat");
+        CHECK(moved->file_size() == 454);
+        // the file is 454 bytes long
+        moved->seek(450);
+        char buffer[8] = {0};
+        CHECK_THROWS(moved->read_char(buffer, 8));
+    }
 }
 
 TEST_CASE("Self move assignment keeps the file") {
