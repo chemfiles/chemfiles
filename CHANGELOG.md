@@ -7,14 +7,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changes in supported formats
 
-- LAMMPS trajectory files: the `BOX BOUNDS xy xz yz` header holds the bounding
-  box of a triclinic cell, as LAMMPS writes it. The reader now recovers the cell
-  vectors and the origin of scaled coordinates from it, and the writer writes the
-  bounding box. Orthogonal cells are unchanged. Tilted LAMMPS dumps written by
-  earlier chemfiles versions used the true limits under the same `xy xz yz`
-  header, and will now be read with the tilt correction applied, so such files
-  may need to be regenerated; there is no reliable way to tell them apart from
-  LAMMPS output.
+- Fix reading/writing triclinic cells in LAMMPS dump format (#557)
 
 ## 0.11.0 (6 Oct 2025)
 
