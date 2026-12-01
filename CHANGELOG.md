@@ -5,6 +5,10 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ## Next Release (current master)
 
+### New features
+
+- Read TPR, XTC, TRR and DCD files from memory with `Trajectory::memory_reader`
+
 ### Changes in supported formats
 
 - Fix reading/writing triclinic cells in LAMMPS dump format (#557)
