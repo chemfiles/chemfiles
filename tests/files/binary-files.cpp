@@ -363,3 +363,24 @@ TEST_CASE("Write binary files") {
         }
     }
 }
+
+TEST_CASE("Moved binary files keep their path") {
+    auto original = LittleEndianFile("data/misc/little-endian.dat", File::Mode::READ);
+    auto moved = std::make_unique<LittleEndianFile>(std::move(original));
+
+    CHECK(moved->path() == "data/misc/little-endian.dat");
+    CHECK(moved->file_size() == 454);
+    // the file is 454 bytes long
+    moved->seek(450);
+    char buffer[8] = {0};
+    CHECK_THROWS(moved->read_char(buffer, 8));
+}
+
+TEST_CASE("Self move assignment keeps the file") {
+    auto file = LittleEndianFile("data/misc/little-endian.dat", File::Mode::READ);
+    auto& alias = file;
+    file = std::move(alias);
+
+    CHECK(file.path() == "data/misc/little-endian.dat");
+    CHECK(file.file_size() == 454);
+}

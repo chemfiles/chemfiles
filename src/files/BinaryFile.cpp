@@ -151,10 +151,18 @@ BinaryFile::~BinaryFile() noexcept {
 }
 
 BinaryFile& BinaryFile::operator=(BinaryFile&& other) noexcept {
+    if (this == &other) {
+        return *this;
+    }
+
     File::operator=(std::move(other));
-
     this->close_file();
+    this->swap_state(other);
 
+    return *this;
+}
+
+void BinaryFile::swap_state(BinaryFile& other) noexcept {
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     std::swap(this->file_descriptor_, other.file_descriptor_);
     std::swap(this->total_written_size_, other.total_written_size_);
@@ -167,8 +175,6 @@ BinaryFile& BinaryFile::operator=(BinaryFile&& other) noexcept {
 #else
     std::swap(this->file_, other.file_);
 #endif
-
-    return *this;
 }
 
 void BinaryFile::remap_file() {

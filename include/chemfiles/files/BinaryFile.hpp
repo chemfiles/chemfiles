@@ -43,7 +43,9 @@ public:
     BinaryFile& operator=(const BinaryFile&) = delete;
 
     BinaryFile(BinaryFile&& other) noexcept : File(std::move(other)) {
-        *this = std::move(other);
+        // only the backend state is swapped here: the path, mode and
+        // compression were already moved by the File constructor
+        this->swap_state(other);
     }
     BinaryFile& operator=(BinaryFile&&) noexcept;
 
@@ -339,6 +341,10 @@ private:
     /// default/moved-from values. This is used to implement both the
     /// destructor and move assignment operator
     void close_file() noexcept;
+
+    /// Swap the backend state (the file handle) with `other`, without touching
+    /// the path, mode and compression stored in the `File` base class
+    void swap_state(BinaryFile& other) noexcept;
 
     /// When in mmap mode, sync, unmap and then remap the file starting at
     /// `mmap_offset_`
