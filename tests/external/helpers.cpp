@@ -142,6 +142,7 @@ std::string read_text_file(std::string path) {
     };
 }
 
+
 static bool FAIL_NEXT_ALLOCATION = false;
 
 void fail_next_allocation() {

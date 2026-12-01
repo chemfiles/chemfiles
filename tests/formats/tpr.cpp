@@ -4,8 +4,10 @@
 #include "catch.hpp"
 #include "chemfiles.hpp"
 #include "helpers.hpp"
+#include "memory-helpers.hpp"
 
 #include <algorithm>
+#include <fstream>
 
 using namespace chemfiles;
 
@@ -282,4 +284,21 @@ TEST_CASE("Errors") {
         auto tmpfile = NamedTempPath(".tpr");
         CHECK_THROWS_WITH(Trajectory(tmpfile, 'a'), "TPR format does not support write & append");
     }
+}
+
+
+TEST_CASE("Read TPR files from memory") {
+    check_memory_read("data/tpr/gmx_v2025_s.tpr", "TPR");
+    check_memory_read("data/tpr/gmx_v2025_d.tpr", "TPR");
+}
+
+TEST_CASE("Empty TPR files") {
+    auto filename = NamedTempPath(".tpr");
+    {
+        std::ofstream file(filename, std::ios::binary);
+    }
+
+    // the file and memory readers fail the same way on the same (empty) input
+    CHECK_THROWS_AS(Trajectory(filename), chemfiles::FileError);
+    CHECK_THROWS_AS(Trajectory::memory_reader("", 0, "TPR"), chemfiles::FileError);
 }

@@ -540,7 +540,7 @@ template <> const FormatMetadata& chemfiles::format_metadata<TPRFormat>() {
 
     metadata.read = true;
     metadata.write = false;
-    metadata.memory = false;
+    metadata.memory = true;
 
     metadata.positions = true;
     metadata.velocities = true;
@@ -561,6 +561,21 @@ TPRFormat::TPRFormat(std::string path, File::Mode mode, File::Compression compre
     }
     read_header();
     body_start_ = file_.tell();
+}
+
+static std::shared_ptr<MemoryBuffer> read_only_memory(std::shared_ptr<MemoryBuffer> memory, File::Mode mode) {
+    if (mode != File::READ) {
+        throw format_error("the TPR format cannot write to memory");
+    }
+    return memory;
+}
+
+TPRFormat::TPRFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression)
+    : file_(read_only_memory(std::move(memory), mode), mode) {
+    if (compression != File::DEFAULT) {
+        throw format_error("TPR format does not support compression");
+    }
+    read_header();
 }
 
 size_t TPRFormat::size() { return 1; }

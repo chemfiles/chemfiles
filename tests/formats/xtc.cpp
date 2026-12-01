@@ -4,6 +4,11 @@
 #include "catch.hpp"
 #include "chemfiles.hpp"
 #include "helpers.hpp"
+#include "memory-helpers.hpp"
+
+#include <fstream>
+#include <functional>
+#include <string>
 using namespace chemfiles;
 
 static void check_traj_ubiquitin(const char* path) {
@@ -524,4 +529,52 @@ TEST_CASE("Large Numbers") {
         CHECK(cell.shape() == UnitCell::ORTHORHOMBIC);
         CHECK(approx_eq(cell.lengths(), {16777220, 16777220, 16777220}, 1e-4));
     }
+}
+
+
+TEST_CASE("Read XTC files from memory") {
+    check_memory_read("data/xtc/ubiquitin.xtc", "XTC");
+    check_memory_read("data/xtc/cell_shapes.xtc", "XTC");
+}
+
+// Summarize how many frames can be read from a trajectory, and whether reading
+// stopped on an error, to compare the behavior of the file and memory readers
+static std::string read_summary(const std::function<Trajectory()>& open) {
+    try {
+        auto file = open();
+        size_t frames = 0;
+        try {
+            for (size_t i = 0; i < file.size(); ++i) {
+                file.read_at(i);
+                frames += 1;
+            }
+        } catch (const Error&) {
+            return "error after " + std::to_string(frames) + " frames";
+        }
+        return std::to_string(frames) + " frames";
+    } catch (const Error&) {
+        return "error when opening";
+    }
+}
+
+TEST_CASE("Read truncated XTC files from memory") {
+    auto content = read_binary_file("data/xtc/ubiquitin.xtc");
+    // keep only part of the last frame
+    const size_t size = content.size() - 1000;
+
+    auto tmpfile = NamedTempPath(".xtc");
+    {
+        std::ofstream file(tmpfile, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(content.data()), static_cast<std::streamsize>(size));
+    }
+
+    auto data = reinterpret_cast<const char*>(content.data());
+    auto from_file = read_summary([&]() { return Trajectory(tmpfile); });
+    auto from_memory = read_summary([&]() { return Trajectory::memory_reader(data, size, "XTC"); });
+
+    INFO("file reader: " << from_file);
+    INFO("memory reader: " << from_memory);
+    // the 250 complete frames are read, and reading the truncated one fails
+    CHECK(from_file == "error after 250 frames");
+    CHECK(from_memory == from_file);
 }

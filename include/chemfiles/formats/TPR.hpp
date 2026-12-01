@@ -27,6 +27,7 @@ class FormatMetadata;
 class TPRFormat final : public Format {
   public:
     TPRFormat(std::string path, File::Mode mode, File::Compression compression);
+    TPRFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression);
 
     void read_at(size_t index, Frame& frame) override;
     void read(Frame& frame) override;

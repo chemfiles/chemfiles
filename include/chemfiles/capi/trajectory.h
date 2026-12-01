@@ -49,6 +49,8 @@ CHFL_EXPORT CHFL_TRAJECTORY* chfl_trajectory_with_format(
 /// The start of the memory buffer used to store the file is given using the
 /// `data` argument and the size of the buffer is given by `size`.
 /// The `format` parameter is required and may contain a compression method.
+/// The data is not copied: it must stay alive and unchanged until the
+/// trajectory is closed with `chfl_trajectory_close`.
 ///
 /// The caller of this function should free the allocated memory using
 /// `chfl_trajectory_close`.
