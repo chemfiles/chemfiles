@@ -292,6 +292,22 @@ TEST_CASE("Read TPR files from memory") {
     check_memory_read("data/tpr/gmx_v2025_d.tpr", "TPR");
 }
 
+TEST_CASE("Read the same TPR frame more than once from memory") {
+    auto content = read_binary_file("data/tpr/gmx_v2025_s.tpr");
+    const auto* data = reinterpret_cast<const char*>(content.data());
+
+    auto file = Trajectory("data/tpr/gmx_v2025_s.tpr");
+    auto reference = file.read_at(0);
+    check_same_frame(reference);
+
+    auto memory_file = Trajectory::memory_reader(data, content.size(), "TPR");
+    auto first = memory_file.read_at(0);
+    check_frames_match(first, reference);
+
+    auto second = memory_file.read_at(0);
+    check_frames_match(second, reference);
+}
+
 TEST_CASE("Empty TPR files") {
     auto filename = NamedTempPath(".tpr");
     {

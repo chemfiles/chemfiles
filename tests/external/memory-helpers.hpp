@@ -63,9 +63,7 @@ inline void check_memory_read(const std::string& path, const std::string& format
     auto content = read_binary_file(path);
     const auto* data = reinterpret_cast<const char*>(content.data());
 
-    // read every reference frame once: reading the same frame twice from a
-    // TPR trajectory is not supported (it throws std::bad_alloc, also when
-    // reading from a file)
+    // read every reference frame once, and compare all memory reads with them
     auto file = Trajectory(path);
     CHECK(file.size() > 0);
     std::vector<Frame> reference;
