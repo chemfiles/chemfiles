@@ -213,6 +213,55 @@ TEST_CASE("Read files in TPR format") {
     }
 }
 
+static void check_same_frame(const Frame& frame) {
+    REQUIRE(frame.size() == 293);
+    CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
+    CHECK(approx_eq(frame.cell().lengths(), {22.500, 33.549, 44.700}, 1e-3));
+
+    auto positions = frame.positions();
+    CHECK(approx_eq(positions[0], Vector3D(29.0200, 21.7100, 11.3700), 1e-4));
+    CHECK(approx_eq(positions[292], Vector3D(17.4500, -5.4200, 17.7700), 1e-4));
+
+    CHECK(frame[0].name() == "Li");
+    CHECK(frame[2].name() == "N");
+    CHECK(frame[63].name() == "O1");
+    REQUIRE(frame.get("name"));
+    CHECK(frame.get("name").value().as_string() == "MySystemName");
+}
+
+TEST_CASE("Read the same TPR frame more than once") {
+    SECTION("read_at(0) twice") {
+        auto file = Trajectory("data/tpr/gmx_v2025_s.tpr");
+        auto first = file.read_at(0);
+        check_same_frame(first);
+
+        auto second = file.read_at(0);
+        check_same_frame(second);
+    }
+
+    SECTION("read() then read_at(0)") {
+        auto file = Trajectory("data/tpr/gmx_v2025_s.tpr");
+        auto first = file.read();
+        check_same_frame(first);
+
+        auto second = file.read_at(0);
+        check_same_frame(second);
+    }
+
+    SECTION("read_at(0) twice with an older TPR version") {
+        auto file = Trajectory("data/tpr/gmx_v4.6_d.tpr");
+        auto first = file.read_at(0);
+        auto second = file.read_at(0);
+        REQUIRE(first.size() == second.size());
+        auto positions = first.positions();
+        auto positions_second = second.positions();
+        for (size_t i = 0; i < first.size(); ++i) {
+            CHECK(approx_eq(positions[i], positions_second[i], 1e-12));
+            CHECK(first[i].name() == second[i].name());
+        }
+    }
+}
+
 TEST_CASE("Errors") {
     SECTION("Read multiple frames") {
         auto file = Trajectory("data/tpr/gmx_v2021_s.tpr");

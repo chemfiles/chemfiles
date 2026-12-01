@@ -560,6 +560,7 @@ TPRFormat::TPRFormat(std::string path, File::Mode mode, File::Compression compre
         throw format_error("TPR format does not support write & append");
     }
     read_header();
+    body_start_ = file_.tell();
 }
 
 size_t TPRFormat::size() { return 1; }
@@ -830,6 +831,10 @@ static FFParams read_force_field_parameters(XDRFile& file, size_t sizeof_real, i
 }
 
 void TPRFormat::read(Frame& frame) {
+    // The header is read once in the constructor. A previous read can leave the
+    // file past the start of the body, so always seek back to the body start.
+    file_.seek(body_start_);
+
     frame.resize(header_.natoms);
 
     // Now read the body of the TPR file

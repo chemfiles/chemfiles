@@ -8,6 +8,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 ### Changes in supported formats
 
 - Fix reading/writing triclinic cells in LAMMPS dump format (#557)
+- Fix reading the same frame twice from a TPR file (#559)
 
 ## 0.11.0 (6 Oct 2025)
 
