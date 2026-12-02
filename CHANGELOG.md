@@ -7,7 +7,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 ### New features
 
-- Read TPR, XTC, TRR and DCD files from memory with `Trajectory::memory_reader`
+- Read TPR, XTC, TRR and DCD files from memory with `Trajectory::memory_reader` (#560)
 
 ### Changes in supported formats
 
