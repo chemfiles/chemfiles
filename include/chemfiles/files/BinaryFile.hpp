@@ -33,6 +33,10 @@ public:
     /// Open the file at the given `path` using the given `mode`
     BinaryFile(std::string path, File::Mode mode);
 
+    /// Read the binary data stored in `memory`. No copy of `memory` is made,
+    /// and only `File::READ` mode is supported.
+    BinaryFile(std::shared_ptr<MemoryBuffer> memory, File::Mode mode);
+
     /// Open the file at the given `path` using the given `mode` as a file with
     /// the current native endianess
     static std::unique_ptr<BinaryFile> open_native(std::string path, File::Mode mode);
@@ -43,7 +47,9 @@ public:
     BinaryFile& operator=(const BinaryFile&) = delete;
 
     BinaryFile(BinaryFile&& other) noexcept : File(std::move(other)) {
-        *this = std::move(other);
+        // only the backend state is swapped here: the path, mode and
+        // compression were already moved by the File constructor
+        this->swap_state(other);
     }
     BinaryFile& operator=(BinaryFile&&) noexcept;
 
@@ -340,9 +346,18 @@ private:
     /// destructor and move assignment operator
     void close_file() noexcept;
 
+    /// Swap the backend state (file or memory) with `other`, without touching
+    /// the path, mode and compression stored in the `File` base class
+    void swap_state(BinaryFile& other) noexcept;
+
     /// When in mmap mode, sync, unmap and then remap the file starting at
     /// `mmap_offset_`
     void remap_file();
+
+    /// Data source when reading from memory, `nullptr` for files
+    std::shared_ptr<MemoryBuffer> memory_;
+    /// Current reading position when reading from memory
+    uint64_t memory_position_ = 0;
 
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     int file_descriptor_ = -1;
@@ -362,6 +377,7 @@ private:
 class BigEndianFile: public BinaryFile {
 public:
     BigEndianFile(std::string path, File::Mode mode): BinaryFile(std::move(path), mode) {}
+    BigEndianFile(std::shared_ptr<MemoryBuffer> memory, File::Mode mode): BinaryFile(std::move(memory), mode) {}
 
     virtual ~BigEndianFile() noexcept override = default;
 
@@ -396,6 +412,7 @@ private:
 class LittleEndianFile: public BinaryFile {
 public:
     LittleEndianFile(std::string path, File::Mode mode): BinaryFile(std::move(path), mode) {}
+    LittleEndianFile(std::shared_ptr<MemoryBuffer> memory, File::Mode mode): BinaryFile(std::move(memory), mode) {}
 
     virtual ~LittleEndianFile() noexcept override = default;
 

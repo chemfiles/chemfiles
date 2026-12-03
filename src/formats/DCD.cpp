@@ -62,17 +62,10 @@ static constexpr double AKMA_TO_PS = 4.888821e-2;
 
 using namespace chemfiles;
 
-static std::unique_ptr<BinaryFile> open_dcd_file(std::string path, File::Mode mode, bool& use_64_bit_markers) {
-    if (mode == File::WRITE) {
-        return BinaryFile::open_native(std::move(path), mode);
-    }
-
-    auto file = LittleEndianFile(path, mode);
-
-    if (mode == File::APPEND && file.file_size() == 0) {
-        return BinaryFile::open_native(std::move(path), mode);
-    }
-
+// Find out which variant of the DCD format `file` is, and return the file to
+// read it with. `open_big_endian` creates the same file with big endian data.
+template <typename OpenBigEndian>
+static std::unique_ptr<BinaryFile> read_dcd_file(LittleEndianFile& file, OpenBigEndian open_big_endian, bool& use_64_bit_markers) {
     // we need to check multiple variants of the DCD format: 32 and 64-bits
     // fortran record markers, and little or big endian files.
     //
@@ -98,14 +91,14 @@ static std::unique_ptr<BinaryFile> open_dcd_file(std::string path, File::Mode mo
     } else if (data[0] == 0 && data[1] == 0 && data[2] == 0) {
         if (data[3] == 84 && data[4] == 'C' && data[5] == 'O' && data[6] == 'R' && data[7] == 'D') {
             use_64_bit_markers = false;
-            return std::make_unique<BigEndianFile>(path, mode);
+            return open_big_endian();
         } else if (data[3] == 0 && data[4] == 0 && data[5] == 0 && data[6] == 0 && data[7] == 84) {
             // We might be using 64-bit record markers, check for CORD
             char extra[4] = {0};
             file.read_char(extra, 4);
             if (extra[0] == 'C' && extra[1] == 'O' && extra[2] == 'R' && extra[3] == 'D') {
                 use_64_bit_markers = true;
-                return std::make_unique<BigEndianFile>(path, mode);
+                return open_big_endian();
             }
         }
     }
@@ -116,6 +109,31 @@ static std::unique_ptr<BinaryFile> open_dcd_file(std::string path, File::Mode mo
         data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7]
     );
 }
+
+static std::unique_ptr<BinaryFile> open_dcd_file(std::string path, File::Mode mode, bool& use_64_bit_markers) {
+    if (mode == File::WRITE) {
+        return BinaryFile::open_native(std::move(path), mode);
+    }
+
+    auto file = LittleEndianFile(path, mode);
+
+    if (mode == File::APPEND && file.file_size() == 0) {
+        return BinaryFile::open_native(std::move(path), mode);
+    }
+
+    return read_dcd_file(file, [&path, mode]() {
+        return std::make_unique<BigEndianFile>(path, mode);
+    }, use_64_bit_markers);
+}
+
+static std::unique_ptr<BinaryFile> open_dcd_memory(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, bool& use_64_bit_markers) {
+    auto file = LittleEndianFile(memory, mode);
+
+    return read_dcd_file(file, [&memory, mode]() {
+        return std::make_unique<BigEndianFile>(memory, mode);
+    }, use_64_bit_markers);
+}
+
 
 
 DCDFormat::DCDFormat(std::string path, File::Mode mode, File::Compression compression):
@@ -153,6 +171,26 @@ DCDFormat::DCDFormat(std::string path, File::Mode mode, File::Compression compre
 
         file_->seek(file_->file_size());
     }
+}
+
+DCDFormat::DCDFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression):
+    file_(nullptr)
+{
+    if (compression != File::DEFAULT) {
+        throw format_error("compression is not supported for DCD files");
+    }
+    if (mode != File::READ) {
+        throw format_error("the DCD format cannot write to memory");
+    }
+
+    try {
+        file_ = open_dcd_memory(std::move(memory), mode, options_.use_64_bit_markers);
+    } catch (const Error& e) {
+        throw format_error("unable to open '{}': {}", "<in memory>", e.what());
+    }
+
+    file_->seek(0);
+    this->read_header();
 }
 
 size_t DCDFormat::size() {
@@ -741,7 +779,7 @@ template <> const FormatMetadata& chemfiles::format_metadata<DCDFormat>() {
 
     metadata.read = true;
     metadata.write = true;
-    metadata.memory = false;
+    metadata.memory = true;
 
     metadata.positions = true;
     metadata.velocities = false;

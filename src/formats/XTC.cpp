@@ -70,7 +70,7 @@ template <> const FormatMetadata& chemfiles::format_metadata<XTCFormat>() {
 
     metadata.read = true;
     metadata.write = true;
-    metadata.memory = false;
+    metadata.memory = true;
 
     metadata.positions = true;
     metadata.velocities = false;
@@ -83,6 +83,7 @@ template <> const FormatMetadata& chemfiles::format_metadata<XTCFormat>() {
 
 static void get_cell(std::vector<float>& box, const Frame& frame);
 static void get_positions(std::vector<float>& x, const Frame& frame);
+
 
 XTCFormat::XTCFormat(std::string path, File::Mode mode, File::Compression compression)
     : file_(std::move(path), mode) {
@@ -100,6 +101,21 @@ XTCFormat::XTCFormat(std::string path, File::Mode mode, File::Compression compre
             // we need to get the number of atoms and frames for appending.
         }
     }
+}
+
+static std::shared_ptr<MemoryBuffer> read_only_memory(std::shared_ptr<MemoryBuffer> memory, File::Mode mode) {
+    if (mode != File::READ) {
+        throw format_error("the XTC format cannot write to memory");
+    }
+    return memory;
+}
+
+XTCFormat::XTCFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression)
+    : file_(read_only_memory(std::move(memory), mode), mode) {
+    if (compression != File::DEFAULT) {
+        throw format_error("XTC format does not support compression");
+    }
+    determine_frame_offsets();
 }
 
 size_t XTCFormat::size() { return frame_positions_.size(); }

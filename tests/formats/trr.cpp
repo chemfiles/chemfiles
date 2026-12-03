@@ -4,6 +4,7 @@
 #include "catch.hpp"
 #include "chemfiles.hpp"
 #include "helpers.hpp"
+#include "memory-helpers.hpp"
 using namespace chemfiles;
 
 static void check_ubiquitin(Trajectory& file) {
@@ -461,4 +462,11 @@ TEST_CASE("Check Errors") {
     CHECK_THROWS_WITH(
         file.write(frame),
         "TRR format does not support varying numbers of atoms: expected 1, but got 2");
+}
+
+
+TEST_CASE("Read TRR files from memory") {
+    check_memory_read("data/trr/ubiquitin.trr", "TRR");
+    check_memory_read("data/trr/ubiquitin_d.trr", "TRR");
+    check_memory_read("data/trr/cell_shapes.trr", "TRR");
 }

@@ -15,6 +15,7 @@
 #include "chemfiles/warnings.hpp"
 
 #include "chemfiles/files/BinaryFile.hpp"
+#include "chemfiles/files/MemoryBuffer.hpp"
 
 #include <fcntl.h>
 #include <sys/types.h>
@@ -146,14 +147,37 @@ BinaryFile::BinaryFile(std::string path, File::Mode mode):
 #endif
 }
 
+BinaryFile::BinaryFile(std::shared_ptr<MemoryBuffer> memory, File::Mode mode):
+    File("<in memory>", mode, File::Compression::DEFAULT),
+    memory_(std::move(memory))
+{
+    assert(memory_ != nullptr);
+    if (mode == File::APPEND) {
+        throw file_error("cannot append (mode 'a') to a binary file in memory");
+    } else if (mode == File::WRITE) {
+        throw file_error("cannot write (mode 'w') to a binary file in memory");
+    }
+}
+
 BinaryFile::~BinaryFile() noexcept {
     this->close_file();
 }
 
 BinaryFile& BinaryFile::operator=(BinaryFile&& other) noexcept {
-    File::operator=(std::move(other));
+    if (this == &other) {
+        return *this;
+    }
 
+    File::operator=(std::move(other));
     this->close_file();
+    this->swap_state(other);
+
+    return *this;
+}
+
+void BinaryFile::swap_state(BinaryFile& other) noexcept {
+    std::swap(this->memory_, other.memory_);
+    std::swap(this->memory_position_, other.memory_position_);
 
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     std::swap(this->file_descriptor_, other.file_descriptor_);
@@ -167,8 +191,6 @@ BinaryFile& BinaryFile::operator=(BinaryFile&& other) noexcept {
 #else
     std::swap(this->file_, other.file_);
 #endif
-
-    return *this;
 }
 
 void BinaryFile::remap_file() {
@@ -206,6 +228,9 @@ void BinaryFile::remap_file() {
 
 
 void BinaryFile::close_file() noexcept {
+    memory_.reset();
+    memory_position_ = 0;
+
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     if (mmap_data_ != nullptr) {
         auto status = msync(mmap_data_, CHEMFILES_MMAP_SIZE, MS_SYNC);
@@ -274,6 +299,22 @@ void BinaryFile::close_file() noexcept {
 }
 
 void BinaryFile::read_char(char* data, size_t count) {
+    if (memory_) {
+        if (count == 0) {
+            return;
+        }
+        const auto size = memory_->size();
+        if (memory_position_ > size || count > size - memory_position_) {
+            throw file_error(
+                "failed to read {} bytes from the file at '{}': reached end of file",
+                count, this->path()
+            );
+        }
+        std::memcpy(data, memory_->data() + memory_position_, count);
+        memory_position_ += count;
+        return;
+    }
+
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     if (mmap_offset_ + current_ + count > file_size_) {
         throw file_error(
@@ -315,6 +356,10 @@ void BinaryFile::read_char(char* data, size_t count) {
 
 
 void BinaryFile::write_char(const char* data, size_t count) {
+    if (memory_) {
+        throw file_error("cannot write to a binary file in memory");
+    }
+
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     auto file_size_changed = false;
     while (mmap_offset_ + current_ + count > file_size_) {
@@ -360,6 +405,10 @@ void BinaryFile::write_char(const char* data, size_t count) {
 
 
 uint64_t BinaryFile::tell() const {
+    if (memory_) {
+        return memory_position_;
+    }
+
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     return mmap_offset_ + current_;
 #else
@@ -373,6 +422,11 @@ uint64_t BinaryFile::tell() const {
 
 
 void BinaryFile::seek(uint64_t position) {
+    if (memory_) {
+        memory_position_ = position;
+        return;
+    }
+
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     if (position < mmap_offset_ || position > mmap_offset_ + CHEMFILES_MMAP_SIZE) {
         // find a new offset so positions is in the mapped region
@@ -392,6 +446,13 @@ void BinaryFile::seek(uint64_t position) {
 
 
 void BinaryFile::skip(uint64_t count) {
+    if (memory_) {
+        // saturate instead of wrapping around, so that the next read fails
+        const auto position = count > UINT64_MAX - memory_position_ ? UINT64_MAX : memory_position_ + count;
+        this->seek(position);
+        return;
+    }
+
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     this->seek(mmap_offset_ + current_ + count);
 #else
@@ -404,6 +465,10 @@ void BinaryFile::skip(uint64_t count) {
 
 
 uint64_t BinaryFile::file_size() {
+    if (memory_) {
+        return memory_->size();
+    }
+
 #if CHEMFILES_BINARY_FILE_USE_MMAP
     return total_written_size_;
 #else

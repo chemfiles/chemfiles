@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,7 @@ class UnitCell;
 class XDRFile final : public BigEndianFile {
   public:
     XDRFile(std::string path, File::Mode mode);
+    XDRFile(std::shared_ptr<MemoryBuffer> memory, File::Mode mode);
     XDRFile(XDRFile&& other) noexcept = default;
     XDRFile& operator=(XDRFile&& other) = default;
     ~XDRFile() noexcept override = default;
