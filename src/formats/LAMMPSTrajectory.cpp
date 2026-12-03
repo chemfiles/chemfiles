@@ -1,6 +1,7 @@
 // Chemfiles, a modern library for chemistry file reading and writing
 // Copyright (C) Guillaume Fraux and contributors -- BSD license
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -123,6 +124,26 @@ std::array<double, 3> LAMMPSTrajectoryFormat::read_cell(Frame& frame) {
             origin[2] = zlo;
             if (shape == UnitCell::TRICLINIC) {
                 matrix[2][1] = parse<double>(splitted[2]);
+
+                // LAMMPS writes the bounding box of a triclinic cell, so the real
+                // limits are the bounds minus the tilt offsets (as LAMMPS read_dump
+                // does). The widths are taken from the limits, not the other way
+                // around, to avoid cancellation with large tilts.
+                const double xy = matrix[1][0];
+                const double xz = matrix[2][0];
+                const double yz = matrix[2][1];
+                const double x_min = std::min({0.0, xy, xz, xy + xz});
+                const double x_max = std::max({0.0, xy, xz, xy + xz});
+                const double y_min = std::min(0.0, yz);
+                const double y_max = std::max(0.0, yz);
+                const double xlo_real = xlo - x_min;
+                const double xhi_real = xhi - x_max;
+                const double ylo_real = ylo - y_min;
+                const double yhi_real = yhi - y_max;
+                origin[0] = xlo_real;
+                origin[1] = ylo_real;
+                matrix[0][0] = xhi_real - xlo_real;
+                matrix[1][1] = yhi_real - ylo_real;
             }
 
             auto cell = UnitCell(matrix);
@@ -606,10 +627,19 @@ void LAMMPSTrajectoryFormat::write_next(const Frame& frame) {
             throw format_error("unsupported triclinic but non lower-triangular cell "
                                "matrix in LAMMPS writer");
         }
+        // LAMMPS expects the bounding box of the cell in the header: the box
+        // [0, lx] x [0, ly] x [0, lz] grown by the tilt offsets
+        const double xy = matrix[1][0];
+        const double xz = matrix[2][0];
+        const double yz = matrix[2][1];
+        const double x_min = std::min({0.0, xy, xz, xy + xz});
+        const double x_max = matrix[0][0] + std::max({0.0, xy, xz, xy + xz});
+        const double y_min = std::min(0.0, yz);
+        const double y_max = matrix[1][1] + std::max(0.0, yz);
         file_.print("ITEM: BOX BOUNDS xy xz yz pp pp pp\n");
-        file_.print("{:-1.12e} {:-1.12e} {:-1.12e}\n", 0.0, matrix[0][0], matrix[1][0]);
-        file_.print("{:-1.12e} {:-1.12e} {:-1.12e}\n", 0.0, matrix[1][1], matrix[2][0]);
-        file_.print("{:-1.12e} {:-1.12e} {:-1.12e}\n", 0.0, matrix[2][2], matrix[2][1]);
+        file_.print("{:-1.12e} {:-1.12e} {:-1.12e}\n", x_min, x_max, xy);
+        file_.print("{:-1.12e} {:-1.12e} {:-1.12e}\n", y_min, y_max, xz);
+        file_.print("{:-1.12e} {:-1.12e} {:-1.12e}\n", 0.0, matrix[2][2], yz);
     }
 
     bool has_names = false;

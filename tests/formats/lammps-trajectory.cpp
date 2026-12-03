@@ -1,5 +1,6 @@
 // Chemfiles, a modern library for chemistry file reading and writing
 // Copyright (C) Guillaume Fraux and contributors -- BSD license
+#include <cmath>
 #include <string>
 
 #include "catch.hpp"
@@ -374,8 +375,8 @@ TEST_CASE("Write files in LAMMPS Atom format") {
             "ITEM: NUMBER OF ATOMS\n"
             "7\n"
             "ITEM: BOX BOUNDS xy xz yz pp pp pp\n"
-            "0.000000000000e+00 2.200000000000e+01 -1.100000000000e+01\n"
-            "0.000000000000e+00 1.905255888326e+01 -2.200000000000e+01\n"
+            "-3.300000000000e+01 2.200000000000e+01 -1.100000000000e+01\n"
+            "0.000000000000e+00 4.227670252191e+01 -2.200000000000e+01\n"
             "0.000000000000e+00 3.020991811064e+01 2.322414363865e+01\n"
             "ITEM: ATOMS id xu yu zu type element mass q vx vy vz\n"
             "1 1 2 3 1 A 0 -1 0 0 0\n"
@@ -649,17 +650,70 @@ ITEM: ATOMS id type xs ys zs ix iy iz
         auto frame = file.read();
         CHECK(frame.size() == 1);
         CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
-        CHECK(approx_eq(frame.cell().lengths(), Vector3D(10.0, 20.616, 12.217), 1e-3));
-        CHECK(approx_eq(frame.cell().angles(), Vector3D(69.063, 70.888, 75.964), 1e-3));
+        CHECK(approx_eq(frame.cell().lengths(), Vector3D(1.0, 17.241, 12.217), 1e-3));
+        CHECK(approx_eq(frame.cell().angles(), Vector3D(68.338, 70.888, 73.142), 1e-3));
         auto positions = frame.positions();
         CHECK(approx_eq(positions[0], Vector3D(5.0, 5.0, 5.0), 1e-2));
 
         frame = file.read();
         CHECK(frame.size() == 1);
         CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
-        CHECK(approx_eq(frame.cell().lengths(), Vector3D(10.0, 20.616, 12.217), 1e-3));
-        CHECK(approx_eq(frame.cell().angles(), Vector3D(69.063, 70.888, 75.964), 1e-3));
+        CHECK(approx_eq(frame.cell().lengths(), Vector3D(1.0, 17.241, 12.217), 1e-3));
+        CHECK(approx_eq(frame.cell().angles(), Vector3D(68.338, 70.888, 73.142), 1e-3));
         positions = frame.positions();
-        CHECK(approx_eq(positions[0], Vector3D(44.0, 28.5, 16.0), 1e-3));
+        CHECK(approx_eq(positions[0], Vector3D(11.559, 24.459, 16.0), 1e-3));
+    }
+
+    SECTION("Triclinic bounding box") {
+        // LAMMPS writes the bounding box of a triclinic cell in the header:
+        // xlo_bound = xlo + min(0, xy, xz, xy+xz), xhi_bound = xhi + max(0, xy, xz, xy+xz),
+        // ylo_bound = ylo + min(0, yz), yhi_bound = yhi + max(0, yz).
+        // The real box is lx = 10, ly = 8, lz = 6 with xy = -3, xz = 4, yz = -2.
+        std::string content(R"(ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+2
+ITEM: BOX BOUNDS xy xz yz pp pp pp
+-3.0000000000000000e+00 1.4000000000000000e+01 -3.0000000000000000e+00
+-2.0000000000000000e+00 8.0000000000000000e+00 4.0000000000000000e+00
+0.0000000000000000e+00 6.0000000000000000e+00 -2.0000000000000000e+00
+ITEM: ATOMS id type xs ys zs
+1 1 0.5 0.5 0.5
+2 1 0.25 0.5 0.75
+)");
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
+        CHECK(approx_eq(frame.cell().lengths(), Vector3D(10.0, 8.54400, 7.48331), 1e-4));
+        CHECK(approx_eq(frame.cell().angles(), Vector3D(115.972, 57.688, 110.556), 1e-3));
+
+        // x = xlo + xs * lx + ys * xy + zs * xz, with xlo = 0, ylo = 0, zlo = 0
+        auto positions = frame.positions();
+        CHECK(approx_eq(positions[0], Vector3D(5.5, 3.0, 3.0), 1e-6));
+        CHECK(approx_eq(positions[1], Vector3D(4.0, 2.5, 4.5), 1e-6));
+    }
+
+    SECTION("Triclinic bounding box with large tilts") {
+        // real box: lx = 1, xy = -1e16. The bounding width (1 + 1e16) rounds to
+        // 1e16, so the width must be computed from the limits to keep lx = 1.
+        std::string content(R"(ITEM: TIMESTEP
+0
+ITEM: NUMBER OF ATOMS
+1
+ITEM: BOX BOUNDS xy xz yz pp pp pp
+-1.0000000000000000e+16 1.0000000000000000e+00 -1.0000000000000000e+16
+0.0000000000000000e+00 1.0000000000000000e+00 0.0000000000000000e+00
+0.0000000000000000e+00 1.0000000000000000e+00 0.0000000000000000e+00
+ITEM: ATOMS id type x y z
+1 1 0.5 0.5 0.5
+)");
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "LAMMPS");
+        auto frame = file.read();
+        CHECK(frame.cell().shape() == UnitCell::TRICLINIC);
+        auto matrix = frame.cell().matrix();
+        CHECK(std::abs(matrix[0][0] - 1.0) < 1e-12);
+        CHECK(std::abs(matrix[1][0] + 1e16) < 1e4);
     }
 }
