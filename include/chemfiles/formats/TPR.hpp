@@ -126,6 +126,8 @@ class TPRFormat final : public Format {
     TprHeader header_;
     /// index of the next step to read
     size_t index_ = 0;
+    /// file position of the body, right after the header
+    uint64_t body_start_ = 0;
 };
 
 template <> const FormatMetadata& format_metadata<TPRFormat>();
