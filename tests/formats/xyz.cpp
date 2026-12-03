@@ -415,6 +415,32 @@ H 0.332 8.726 10.882
 }
 
 
+TEST_CASE("Triclinic cell vector order in XYZ format") {
+    auto matrix = Matrix3D(
+        10, 0, 0,
+        2, 20, 0,
+        1, 3, 30
+    );
+    auto frame = Frame(UnitCell(matrix));
+    frame.add_atom(Atom("He"), {1, 2, 3});
+
+    auto writer = Trajectory::memory_writer("XYZ");
+    writer.write(frame);
+
+    std::string EXPECTED =
+R"(1
+Properties=species:S:1:pos:R:3 Lattice="10 0 0 2 20 0 1 3 30"
+He 1 2 3
+)";
+
+    auto content = writer.memory_buffer().value();
+    CHECK(content == EXPECTED);
+
+    auto reader = Trajectory::memory_reader(content.data(), content.size(), "XYZ");
+    CHECK(approx_eq(reader.read().cell().matrix(), matrix, 1e-12));
+}
+
+
 TEST_CASE("Triclinic cell with negative values (issue 449)") {
     auto matrix = Matrix3D(
         6.92395,  -3.22455, 0.0000,
@@ -429,7 +455,7 @@ TEST_CASE("Triclinic cell with negative values (issue 449)") {
 
     std::string EXPECTED =
 R"(1
-Properties=species:S:1:pos:R:3 Lattice="6.92395 0 0.100667 -3.22455 5.45355 -3.32057 0 0 7.2836"
+Properties=species:S:1:pos:R:3 Lattice="6.92395 -3.22455 0 0 5.45355 0 0.100667 -3.32057 7.2836"
 X 0 0 0
 )";
 
