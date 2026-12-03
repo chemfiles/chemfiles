@@ -55,6 +55,8 @@ inline void check_frames_match(const chemfiles::Frame& frame, const chemfiles::F
         CHECK(topology.bonds()[i] == topology_ref.bonds()[i]);
     }
 }
+
+
 inline void check_memory_read(const std::string& path, const std::string& format) {
     using namespace chemfiles;
 
