@@ -26,6 +26,16 @@ TEST_CASE("Read a text file") {
         );
     }
 
+    SECTION("Writing through a read-only stream reports an error") {
+        auto file = PlainFile("data/xyz/helium.xyz", File::READ);
+        CHECK_THROWS_WITH(file.write("x", 1),
+            "could not write data to the file at 'data/xyz/helium.xyz'");
+        file.clear();
+        char first = '\0';
+        REQUIRE(file.read(&first, 1) == 1);
+        CHECK(first == '1');
+    }
+
     SECTION("Count lines in file") {
         auto file = TextFile("data/xyz/helium.xyz", File::READ, File::DEFAULT);
 
