@@ -229,3 +229,275 @@ TEST_CASE("Read and write files in memory") {
         CHECK(approx_eq(positions[1401], Vector3D(4.437, -13.250, -22.569), 1e-3));
     }
 }
+
+TEST_CASE("Errors in mmCIF format") {
+    SECTION("Truncated header tags") {
+        // Exact 14-byte reproducer for issue 536 and all sibling tag-value pairs
+        const char* truncated_tags[] = {
+            "_cell_length_a",
+            "_cell.length_a",
+            "_cell_length_b",
+            "_cell.length_b",
+            "_cell_length_c",
+            "_cell.length_c",
+            "_cell_angle_alpha",
+            "_cell.angle_alpha",
+            "_cell_angle_beta",
+            "_cell.angle_beta",
+            "_cell_angle_gamma",
+            "_cell.angle_gamma",
+            "_entry.id",
+        };
+
+        for (const char* tag : truncated_tags) {
+            std::string content(tag);
+            CHECK_THROWS_AS(
+                Trajectory::memory_reader(content.data(), content.size(), "mmCIF"),
+                FormatError
+            );
+        }
+
+        // Trailing and leading spaces around a value-less tag
+        std::string padded = "  _cell.length_b   \n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(padded.data(), padded.size(), "mmCIF"),
+            "missing value for '_cell.length_b' in '<in memory>'"
+        );
+
+        // Truncated cell tag before a valid _atom_site loop must still fail
+        std::string with_atoms =
+            "_cell.length_a 10.0\n"
+            "_cell.length_b\n"
+            "_cell.length_c 10.0\n"
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "C CA 1.0 2.0 3.0\n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(with_atoms.data(), with_atoms.size(), "mmCIF"),
+            "missing value for '_cell.length_b' in '<in memory>'"
+        );
+
+        // A _cell tag inside a loop_ header is a column name, not a value-less pair
+        std::string looped_cell =
+            "loop_\n"
+            "_cell.length_a\n"
+            "_cell.length_b\n"
+            "10.0 20.0\n"
+            "#\n"
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "C CA 1.0 2.0 3.0\n";
+        auto file = Trajectory::memory_reader(looped_cell.data(), looped_cell.size(), "mmCIF");
+        auto frame = file.read();
+        CHECK(frame.size() == 1);
+        CHECK(frame[0].name() == "CA");
+    }
+
+    SECTION("Whitespace-only lines") {
+        std::string spaces_only = "   \n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(spaces_only.data(), spaces_only.size(), "mmCIF"),
+            "could not find _atom_site loop in '<in memory>'"
+        );
+
+        std::string with_blank_lines =
+            "   \n"
+            "_entry.id TEST\n"
+            "   \n"
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "C CA 1.0 2.0 3.0\n"
+            "   \n";
+        auto file = Trajectory::memory_reader(
+            with_blank_lines.data(), with_blank_lines.size(), "mmCIF"
+        );
+        auto frame = file.read();
+        REQUIRE(frame.size() == 1);
+        CHECK(frame[0].type() == "C");
+        CHECK(frame.get("pdb_idcode")->as_string() == "TEST");
+    }
+
+    SECTION("Short _atom_site and _struct.title lines") {
+        std::string short_atom_site =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site\n";
+        CHECK_THROWS_AS(
+            Trajectory::memory_reader(short_atom_site.data(), short_atom_site.size(), "mmCIF"),
+            FormatError
+        );
+
+        std::string title_cases =
+            "  _struct.title 'SAMPLE TITLE'\n"
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "C CA 1.0 2.0 3.0\n";
+        auto file = Trajectory::memory_reader(title_cases.data(), title_cases.size(), "mmCIF");
+        auto frame = file.read();
+        REQUIRE(frame.size() == 1);
+        REQUIRE(frame.get("name"));
+        CHECK(frame.get("name")->as_string() == "SAMPLE TITLE");
+
+        std::string empty_title =
+            "_struct.title\n"
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "C CA 1.0 2.0 3.0\n";
+        auto file2 = Trajectory::memory_reader(empty_title.data(), empty_title.size(), "mmCIF");
+        auto frame2 = file2.read();
+        CHECK(frame2.size() == 1);
+        CHECK_FALSE(frame2.get("name"));
+    }
+
+    SECTION("Missing or duplicate _atom_site columns") {
+        std::string missing_label =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "C 1.0 2.0 3.0\n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(missing_label.data(), missing_label.size(), "mmCIF"),
+            "could not find _atom_site.label_atom_id or _atom_site.label in '<in memory>'"
+        );
+
+        std::string missing_y =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_z\n"
+            "C CA 1.0 3.0\n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(missing_y.data(), missing_y.size(), "mmCIF"),
+            "could not find _atom_site.Cartn_y in '<in memory>'"
+        );
+
+        std::string missing_z =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "C CA 1.0 2.0\n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(missing_z.data(), missing_z.size(), "mmCIF"),
+            "could not find _atom_site.Cartn_z in '<in memory>'"
+        );
+
+        std::string duplicate_col =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "C CA 1.0 2.0 3.0\n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(duplicate_col.data(), duplicate_col.size(), "mmCIF"),
+            "duplicate column 'type_symbol' in _atom_site loop of '<in memory>'"
+        );
+
+        // Missing label_seq_id or label_entity_id should not dereference end()
+        std::string missing_seq_id =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "_atom_site.label_comp_id\n"
+            "_atom_site.label_asym_id\n"
+            "C CA 1.0 2.0 3.0 ALA A\n";
+        auto file_no_seq = Trajectory::memory_reader(
+            missing_seq_id.data(), missing_seq_id.size(), "mmCIF"
+        );
+        auto frame_no_seq = file_no_seq.read();
+        CHECK(frame_no_seq.size() == 1);
+        CHECK(frame_no_seq.topology().residues().empty());
+
+        std::string missing_entity_id =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "_atom_site.label_comp_id\n"
+            "_atom_site.label_asym_id\n"
+            "_atom_site.label_seq_id\n"
+            "C CA 1.0 2.0 3.0 ALA A .\n";
+        auto file_no_ent = Trajectory::memory_reader(
+            missing_entity_id.data(), missing_entity_id.size(), "mmCIF"
+        );
+        auto frame_no_ent = file_no_ent.read();
+        CHECK(frame_no_ent.size() == 1);
+        CHECK(frame_no_ent.topology().residues().empty());
+    }
+
+    SECTION("Short, empty, or loop-terminated model lines") {
+        std::string header =
+            "loop_\n"
+            "_atom_site.type_symbol\n"
+            "_atom_site.label_atom_id\n"
+            "_atom_site.Cartn_x\n"
+            "_atom_site.Cartn_y\n"
+            "_atom_site.Cartn_z\n"
+            "_atom_site.pdbx_PDB_model_num\n";
+
+        // Empty atom_site loop with pdbx_PDB_model_num
+        auto empty_file = Trajectory::memory_reader(header.data(), header.size(), "mmCIF");
+        CHECK(empty_file.size() == 1);
+        CHECK(empty_file.read().size() == 0);
+
+        // Short first atom line with pdbx_PDB_model_num
+        std::string short_first = header + "C CA 1.0\n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(short_first.data(), short_first.size(), "mmCIF"),
+            "line 'C CA 1.0' has 3 items not 6"
+        );
+
+        // Short second atom line with pdbx_PDB_model_num
+        std::string short_second = header + "C CA 1.0 2.0 3.0 1\nO O1\n";
+        CHECK_THROWS_WITH(
+            Trajectory::memory_reader(short_second.data(), short_second.size(), "mmCIF"),
+            "line 'O O1' has 2 items not 6"
+        );
+
+        // A following loop_ cleanly terminates the atom_site model scan
+        std::string loop_after = header + "C CA 1.0 2.0 3.0 1\nloop_\n_other.tag\n";
+        auto file_loop = Trajectory::memory_reader(loop_after.data(), loop_after.size(), "mmCIF");
+        CHECK(file_loop.size() == 1);
+        auto frame_loop = file_loop.read();
+        REQUIRE(frame_loop.size() == 1);
+        CHECK(frame_loop[0].name() == "CA");
+
+        // Whitespace-only line after header with pdbx_PDB_model_num
+        std::string ws_after = header + "   \n";
+        auto file_ws = Trajectory::memory_reader(ws_after.data(), ws_after.size(), "mmCIF");
+        CHECK(file_ws.size() == 1);
+        CHECK(file_ws.read().size() == 0);
+    }
+}
