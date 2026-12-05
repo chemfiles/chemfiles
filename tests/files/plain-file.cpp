@@ -26,16 +26,6 @@ TEST_CASE("Read a text file") {
         );
     }
 
-    SECTION("Writing through a read-only stream reports an error") {
-        auto file = PlainFile("data/xyz/helium.xyz", File::READ);
-        CHECK_THROWS_WITH(file.write("x", 1),
-            "could not write data to the file at 'data/xyz/helium.xyz'");
-        file.clear();
-        char first = '\0';
-        REQUIRE(file.read(&first, 1) == 1);
-        CHECK(first == '1');
-    }
-
     SECTION("Count lines in file") {
         auto file = TextFile("data/xyz/helium.xyz", File::READ, File::DEFAULT);
 
@@ -149,6 +139,25 @@ TEST_CASE("Read a text file") {
 
         auto expected = read_text_file("data/xyz/helium.xyz");
         CHECK(content == expected);
+    }
+}
+
+TEST_CASE("Plain file reports errors for unsupported stream operations") {
+    auto filename = NamedTempPath(".dat");
+    {
+        auto file = PlainFile(filename, File::WRITE);
+        char byte = '\0';
+        CHECK_THROWS_WITH(file.read(&byte, 1), "IO error while reading the file");
+        file.clear();
+        REQUIRE_NOTHROW(file.write("a", 1));
+    }
+    {
+        auto file = PlainFile(filename, File::READ);
+        CHECK_THROWS_AS(file.write("b", 1), FileError);
+        file.clear();
+        char byte = '\0';
+        REQUIRE(file.read(&byte, 1) == 1);
+        CHECK(byte == 'a');
     }
 }
 
