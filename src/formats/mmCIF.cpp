@@ -87,44 +87,46 @@ void mmCIFFormat::init_() {
         }
 
         auto line_split = split(line, ' ');
-        if (line_split.size() > 1 && line[0] == '_') {
+        if (line_split.empty()) {
+            in_loop = false;
+            continue;
+        }
+
+        if (line_split.size() > 1 && line_split[0][0] == '_') {
             in_loop = false;
         }
 
-        if (line_split[0] == "_cell_length_a" || line_split[0] == "_cell.length_a") {
-            lengths[0] = cif_to_double(line_split[1]);
-        }
+        if (!in_loop) {
+            auto tag_value = [&]() -> std::string_view {
+                if (line_split.size() < 2) {
+                    throw format_error(
+                        "missing value for '{}' in '{}'",
+                        line_split[0], file_.path()
+                    );
+                }
+                return line_split[1];
+            };
 
-        if (line_split[0] == "_cell_length_b" || line_split[0] == "_cell.length_b") {
-            lengths[1] = cif_to_double(line_split[1]);
-        }
-
-        if (line_split[0] == "_cell_length_c" || line_split[0] == "_cell.length_c") {
-            lengths[2] = cif_to_double(line_split[1]);
-        }
-
-        if (line_split[0] == "_cell_angle_alpha" || line_split[0] == "_cell.angle_alpha") {
-            angles[0] = cif_to_double(line_split[1]);
-        }
-
-        if (line_split[0] == "_cell_angle_beta" || line_split[0] == "_cell.angle_beta") {
-            angles[1] = cif_to_double(line_split[1]);
-        }
-
-        if (line_split[0] == "_cell_angle_gamma" || line_split[0] == "_cell.angle_gamma") {
-            angles[2] = cif_to_double(line_split[1]);
-        }
-
-        if (line_split[0] == "_entry.id") {
-            pdb_idcode_ = std::string(line_split[1]);
-        }
-
-        if (line_split[0] == "_struct.title") {
-            auto trimmed = trim(line.substr(13));
-            name_ = trimmed.size() > 2 ? std::string(trimmed.substr(1, trimmed.size() - 2)) : "";
-        }
-
-        if (in_loop && line_split[0].find("_atom_site.") != std::string::npos) {
+            if (line_split[0] == "_cell_length_a" || line_split[0] == "_cell.length_a") {
+                lengths[0] = cif_to_double(tag_value());
+            } else if (line_split[0] == "_cell_length_b" || line_split[0] == "_cell.length_b") {
+                lengths[1] = cif_to_double(tag_value());
+            } else if (line_split[0] == "_cell_length_c" || line_split[0] == "_cell.length_c") {
+                lengths[2] = cif_to_double(tag_value());
+            } else if (line_split[0] == "_cell_angle_alpha" || line_split[0] == "_cell.angle_alpha") {
+                angles[0] = cif_to_double(tag_value());
+            } else if (line_split[0] == "_cell_angle_beta" || line_split[0] == "_cell.angle_beta") {
+                angles[1] = cif_to_double(tag_value());
+            } else if (line_split[0] == "_cell_angle_gamma" || line_split[0] == "_cell.angle_gamma") {
+                angles[2] = cif_to_double(tag_value());
+            } else if (line_split[0] == "_entry.id") {
+                pdb_idcode_ = std::string(tag_value());
+            } else if (line_split[0] == "_struct.title") {
+                auto pos = line.find("_struct.title");
+                auto trimmed = trim(line.substr(pos + 13));
+                name_ = trimmed.size() > 2 ? std::string(trimmed.substr(1, trimmed.size() - 2)) : "";
+            }
+        } else if (line_split[0].substr(0, 11) == "_atom_site.") {
             auto atom_label = std::string(line_split[0].substr(11));
             atom_site_map_[atom_label] = current_index++;
             break;
@@ -140,20 +142,30 @@ void mmCIFFormat::init_() {
     auto position = file_.tellpos();
     auto line = file_.readline();
 
-    do {
-        if (line.find("_atom_site") != std::string::npos) {
-            auto atom_label = std::string(trim(line).substr(11));
-            atom_site_map_[atom_label] = current_index++;
+    while (true) {
+        auto trimmed = trim(line);
+        if (trimmed.substr(0, 11) == "_atom_site.") {
+            auto atom_label = std::string(trimmed.substr(11));
+            auto inserted = atom_site_map_.emplace(std::move(atom_label), current_index++);
+            if (!inserted.second) {
+                throw format_error(
+                    "duplicate column '{}' in _atom_site loop of '{}'",
+                    inserted.first->first, file_.path()
+                );
+            }
 
             position = file_.tellpos();
+            if (file_.eof()) {
+                line = "";
+                break;
+            }
             line = file_.readline();
-
             continue;
         }
 
         // Anything else ends the block
         break;
-    } while (!file_.eof());
+    }
 
     // After this block ends, we have the start of coordinates
     frame_positions_.push_back(position);
@@ -162,8 +174,24 @@ void mmCIFFormat::init_() {
         throw format_error("could not find _atom_site.type_symbol in '{}'", file_.path());
     }
 
+    if (atom_site_map_.find("label_atom_id") == atom_site_map_.end() &&
+        atom_site_map_.find("label") == atom_site_map_.end()) {
+        throw format_error(
+            "could not find {} or {} in '{}'",
+            "_atom_site.label_atom_id", "_atom_site.label", file_.path()
+        );
+    }
+
     if (atom_site_map_.find("Cartn_x") == atom_site_map_.end()) {
         throw format_error("could not find _atom_site.Cartn_x in '{}'", file_.path());
+    }
+
+    if (atom_site_map_.find("Cartn_y") == atom_site_map_.end()) {
+        throw format_error("could not find {} in '{}'", "_atom_site.Cartn_y", file_.path());
+    }
+
+    if (atom_site_map_.find("Cartn_z") == atom_site_map_.end()) {
+        throw format_error("could not find {} in '{}'", "_atom_site.Cartn_z", file_.path());
     }
 
     auto model_position = atom_site_map_.find("pdbx_PDB_model_num");
@@ -175,25 +203,54 @@ void mmCIFFormat::init_() {
     }
 
     // Ok, let's look at the sites now to note where models start
-    auto last_position = parse<size_t>(split(line, ' ')[model_position->second]);
+    if (line.empty() || line[0] == '#') {
+        file_.seekpos(frame_positions_[0]);
+        return;
+    }
 
-    do {
+    auto first_split = split(line, ' ');
+    if (first_split.empty() || first_split[0] == "loop_" || first_split[0][0] == '#') {
+        file_.seekpos(frame_positions_[0]);
+        return;
+    }
+
+    if (first_split.size() != atom_site_map_.size()) {
+        throw format_error(
+            "line '{}' has {} items not {}",
+            line, first_split.size(), atom_site_map_.size()
+        );
+    }
+
+    auto last_position = parse<size_t>(first_split[model_position->second]);
+
+    while (!file_.eof()) {
         position = file_.tellpos();
         line = file_.readline();
 
         // a break in the text ends the models
-        if (line.empty() || line == "line_" || line[0] == '#') {
+        if (line.empty() || line[0] == '#') {
             break;
         }
 
         auto line_split = split(line, ' ');
-        size_t current_position = parse<size_t>(line_split[model_position->second]);
+        if (line_split.empty() || line_split[0] == "loop_" || line_split[0][0] == '#') {
+            break;
+        }
+
+        if (line_split.size() != atom_site_map_.size()) {
+            throw format_error(
+                "line '{}' has {} items not {}",
+                line, line_split.size(), atom_site_map_.size()
+            );
+        }
+
+        auto current_position = parse<size_t>(line_split[model_position->second]);
 
         if (current_position != last_position) {
             frame_positions_.push_back(position);
             last_position = current_position;
         }
-    } while (!file_.eof());
+    }
 
     file_.seekpos(frame_positions_[0]);
 }
@@ -257,7 +314,17 @@ void mmCIFFormat::read(Frame& frame) {
     size_t last_position = 0;
     if (model_position != atom_site_map_.end()) {
         auto line = file_.readline();
-        last_position = parse<size_t>(split(line, ' ')[model_position->second]);
+        if (!line.empty() && line[0] != '#') {
+            auto line_split = split(line, ' ');
+            if (!line_split.empty() && line_split[0] != "loop_" && line_split[0][0] != '#') {
+                if (line_split.size() != atom_site_map_.size()) {
+                    throw format_error("line '{}' has {} items not {}",
+                        line, line_split.size(), atom_site_map_.size()
+                    );
+                }
+                last_position = parse<size_t>(line_split[model_position->second]);
+            }
+        }
         // Reset file position so that the loop below can start by reading the
         // first line
         file_.seekpos(position);
@@ -265,8 +332,11 @@ void mmCIFFormat::read(Frame& frame) {
 
     while (!file_.eof()) {
         auto line = file_.readline();
+        if (line.empty() || line[0] == '#') {
+            break;
+        }
         auto line_split = split(line, ' ');
-        if (line.empty() || line == "loop_" || line[0] == '#') {
+        if (line_split.empty() || line_split[0] == "loop_" || line_split[0][0] == '#') {
             break;
         }
 
@@ -306,7 +376,9 @@ void mmCIFFormat::read(Frame& frame) {
 
         position = file_.tellpos();
 
-        if (label_comp_id == atom_site_map_.end() || label_asym_id == atom_site_map_.end()) {
+        if (label_comp_id == atom_site_map_.end() ||
+            label_asym_id == atom_site_map_.end() ||
+            label_seq_id == atom_site_map_.end()) {
             continue;
         }
 
@@ -316,6 +388,9 @@ void mmCIFFormat::read(Frame& frame) {
 
         try {
             if (resid_text == ".") { // In this case, we need to use the entity id
+                if (label_entity_id == atom_site_map_.end()) {
+                    continue;
+                }
                 resid = parse<int64_t>(line_split[label_entity_id->second]);
             } else {
                 resid = parse<int64_t>(line_split[label_seq_id->second]);
