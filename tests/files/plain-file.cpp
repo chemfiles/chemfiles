@@ -142,6 +142,25 @@ TEST_CASE("Read a text file") {
     }
 }
 
+TEST_CASE("Plain file reports errors for unsupported stream operations") {
+    auto filename = NamedTempPath(".dat");
+    {
+        auto file = PlainFile(filename, File::WRITE);
+        char byte = '\0';
+        CHECK_THROWS_WITH(file.read(&byte, 1), "IO error while reading the file");
+        file.clear();
+        REQUIRE_NOTHROW(file.write("a", 1));
+    }
+    {
+        auto file = PlainFile(filename, File::READ);
+        CHECK_THROWS_AS(file.write("b", 1), FileError);
+        file.clear();
+        char byte = '\0';
+        REQUIRE(file.read(&byte, 1) == 1);
+        CHECK(byte == 'a');
+    }
+}
+
 TEST_CASE("Various line endings") {
     auto tmpfile = NamedTempPath(".dat");
 
