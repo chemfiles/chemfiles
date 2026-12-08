@@ -115,8 +115,18 @@ public:
     void write(const Frame& frame) override;
     size_t size() override;
 
-    /// Fast-forward the file for one step, returning a valid position if the
-    /// file does contain one more step or `nullopt` if it does not.
+    /// Skip one frame and leave the file positioned at the next frame.
+    /// `TextFormat` uses this to count frames and index their positions for
+    /// reading without constructing a `Frame`.
+    ///
+    /// @return The start offset of the skipped frame, or `nullopt` if there
+    ///         is no frame left
+    /// @throws FormatError if a frame cannot be skipped because it is malformed
+    /// @throws FileError if reading the file fails
+    ///
+    /// For XYZ, save `file_.tellpos()`, read the atom count, and skip the
+    /// comment line and the reported number of atom lines before returning
+    /// the saved offset.
     virtual optional<uint64_t> forward() = 0;
 
     virtual void read_next(Frame& frame);

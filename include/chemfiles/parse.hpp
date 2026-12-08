@@ -16,8 +16,14 @@
 
 namespace chemfiles {
 
-/// Convert a input to `T`, throwing a `chemfiles::Error` if the input is not
-/// a valid `T`.
+/// Convert `input` to a single value of type `T`. Use `scan` to read multiple
+/// whitespace-separated values from one line.
+///
+/// @param input Text containing one value
+/// @return The value as a double, string, or integer
+/// @throws chemfiles::Error if the input is empty or invalid for `T`
+///
+/// For example, `parse<int>("42")` returns the integer 42.
 template<typename T> T parse(std::string_view input);
 
 namespace detail {
@@ -172,6 +178,17 @@ template<> int64_t parse(std::string_view input);
 ///                         after the value
 template<> uint64_t parse(std::string_view input);
 
+/// Read whitespace-separated fields from `input` into the supplied variables.
+/// Each token is parsed using the type of its corresponding output variable.
+/// Extra fields are left available for the caller to process.
+///
+/// @param input Text to read, such as an atom record
+/// @param[out] args One output variable per field to read
+/// @return The number of characters consumed through the last field
+/// @throws chemfiles::Error if a required field is missing or invalid
+///
+/// For example, given a string `name` and a double `x`,
+/// `scan("C 1.5 extra", name, x)` sets `name` to `"C"` and `x` to `1.5`.
 template<typename ...Args>
 inline size_t scan(std::string_view input, Args& ...args) {
     auto iterator = detail::tokens_iterator(input);
