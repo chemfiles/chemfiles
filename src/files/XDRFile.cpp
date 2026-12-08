@@ -27,6 +27,8 @@ using namespace chemfiles;
 
 XDRFile::XDRFile(std::string path, File::Mode mode) : BigEndianFile(std::move(path), mode) {}
 
+XDRFile::XDRFile(std::shared_ptr<MemoryBuffer> memory, File::Mode mode) : BigEndianFile(std::move(memory), mode) {}
+
 void XDRFile::read_opaque(std::vector<char>& data) {
     const uint32_t count = read_single_u32();
     const uint32_t num_filler = (4 - (count % 4)) % 4;

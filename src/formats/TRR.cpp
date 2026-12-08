@@ -57,7 +57,7 @@ template <> const FormatMetadata& chemfiles::format_metadata<TRRFormat>() {
 
     metadata.read = true;
     metadata.write = true;
-    metadata.memory = false;
+    metadata.memory = true;
 
     metadata.positions = true;
     metadata.velocities = true;
@@ -73,6 +73,7 @@ static void get_positions(std::vector<float>& x, const Frame& frame);
 static void get_velocities(std::vector<float>& v, const Frame& frame);
 static void get_forces(std::vector<float>& f, const Frame& frame);
 static bool has_forces(const Frame& frame);
+
 
 TRRFormat::TRRFormat(std::string path, File::Mode mode, File::Compression compression)
     : file_(std::move(path), mode) {
@@ -90,6 +91,21 @@ TRRFormat::TRRFormat(std::string path, File::Mode mode, File::Compression compre
             // we need to get the number of atoms and frames for appending.
         }
     }
+}
+
+static std::shared_ptr<MemoryBuffer> read_only_memory(std::shared_ptr<MemoryBuffer> memory, File::Mode mode) {
+    if (mode != File::READ) {
+        throw format_error("the TRR format cannot write to memory");
+    }
+    return memory;
+}
+
+TRRFormat::TRRFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression)
+    : file_(read_only_memory(std::move(memory), mode), mode) {
+    if (compression != File::DEFAULT) {
+        throw format_error("TRR format does not support compression");
+    }
+    determine_frame_offsets();
 }
 
 size_t TRRFormat::size() { return frame_positions_.size(); }

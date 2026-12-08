@@ -57,6 +57,7 @@ class FormatMetadata;
 class DCDFormat final: public Format {
 public:
     DCDFormat(std::string path, File::Mode mode, File::Compression compression);
+    DCDFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression);
 
     size_t size() override;
     void read(Frame& frame) override;

@@ -23,6 +23,7 @@ class FormatMetadata;
 class XTCFormat final : public Format {
   public:
     XTCFormat(std::string path, File::Mode mode, File::Compression compression);
+    XTCFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression);
 
     void read_at(size_t index, Frame& frame) override;
     void read(Frame& frame) override;

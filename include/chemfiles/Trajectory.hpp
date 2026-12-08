@@ -72,14 +72,21 @@ public:
     /// @example{trajectory/memory_reader.cpp}
     ///
     /// @param data The start of the memory buffer used to store the file.
-    ///             It does not need to be *null* terminated.
+    ///             It does not need to be *null* terminated. The data is not
+    ///             copied: it must stay alive and unchanged until the
+    ///             trajectory is closed or destroyed.
     /// @param size The size of the memory buffer.
     /// @param format Specific format to use.
     ///
-    /// @throws FileError If the compression given in `format` is not supported
-    /// @throws FormatError if the data in the buffer is not valid for the used
-    ///                     format, or the format does not support reading from
-    ///                     a memory buffer
+    /// @throws FileError if the format name is empty and cannot be guessed from
+    ///                   an extension, if the compression is unknown, or if
+    ///                   decompressing the buffer fails
+    /// @throws FormatError if the format name is invalid, if the format does not
+    ///                     support reading from a memory buffer or the given
+    ///                     compression, or if the data is not valid for the
+    ///                     format. Truncated or malformed data can raise either
+    ///                     error, depending on the format and on where the read
+    ///                     fails.
     static Trajectory memory_reader(const char* data, size_t size, const std::string& format);
 
     /// Write to a memory buffer as though it were a formatted file

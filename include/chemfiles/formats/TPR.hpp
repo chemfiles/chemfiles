@@ -27,6 +27,7 @@ class FormatMetadata;
 class TPRFormat final : public Format {
   public:
     TPRFormat(std::string path, File::Mode mode, File::Compression compression);
+    TPRFormat(std::shared_ptr<MemoryBuffer> memory, File::Mode mode, File::Compression compression);
 
     void read_at(size_t index, Frame& frame) override;
     void read(Frame& frame) override;
@@ -84,6 +85,11 @@ class TPRFormat final : public Format {
         /// Size of real values in bytes
         size_t sizeof_real() const { return this->use_double ? sizeof(double) : sizeof(float); }
     };
+
+    /// Read the file header and record where the body starts. Both
+    /// constructors must call this, so that every read seeks to a valid body
+    /// position, whether the file comes from a path or from memory.
+    void read_header_and_locate_body();
 
     /// Read the file header
     /// see `do_tpxheader()` in <GMX>/src/gromacs/fileio/tpxio.cpp
