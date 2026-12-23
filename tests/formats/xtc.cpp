@@ -4,6 +4,9 @@
 #include "catch.hpp"
 #include "chemfiles.hpp"
 #include "helpers.hpp"
+
+#include <fstream>
+
 using namespace chemfiles;
 
 static void check_traj_ubiquitin(const char* path) {
@@ -524,4 +527,109 @@ TEST_CASE("Large Numbers") {
         CHECK(cell.shape() == UnitCell::ORTHORHOMBIC);
         CHECK(approx_eq(cell.lengths(), {16777220, 16777220, 16777220}, 1e-4));
     }
+}
+
+// Position in the file of the index of the size for small differences, in the first frame
+static const std::streamoff SMALLIDX_POSITION = 84;
+
+// Overwrite the 32-bit integer at `position` in a file
+static void overwrite_i32(const std::string& path, std::streamoff position, uint32_t value) {
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(position);
+    for (int shift = 24; shift >= 0; shift -= 8) {
+        file.put(static_cast<char>((value >> shift) & 0xff));
+    }
+}
+
+// Get 20 atoms with (at least) `distance` between two consecutive ones
+static Frame atoms_with_distance(double distance) {
+    auto frame = Frame();
+    for (size_t i = 0; i < 20; ++i) {
+        auto shift = 0.01 * static_cast<double>(i);
+        auto x = (i % 2 == 0) ? 0.0 : distance;
+        frame.add_atom(Atom("A"), {x + shift, 2 * shift, 3 * shift});
+    }
+    return frame;
+}
+
+static void write_xtc(const std::string& path, const Frame& frame) {
+    auto file = Trajectory(path, 'w');
+    file.write(frame);
+}
+
+static void check_positions(const std::string& path, const Frame& expected) {
+    auto frame = Trajectory(path).read();
+    REQUIRE(frame.size() == expected.size());
+    for (size_t i = 0; i < frame.size(); ++i) {
+        CHECK(approx_eq(frame.positions()[i], expected.positions()[i], 1e-4));
+    }
+}
+
+TEST_CASE("Atoms far from each other") {
+    SECTION("Write and read with high precision") {
+        for (auto distance : {4.0, 20.0, 1000.0}) {
+            for (auto precision : {1e4, 1e5, 1e6, 1e7}) {
+                auto tmpfile = NamedTempPath(".xtc");
+                auto frame = atoms_with_distance(distance);
+                frame.set("xtc_precision", precision);
+                write_xtc(tmpfile, frame);
+                check_positions(tmpfile, frame);
+            }
+        }
+    }
+
+    SECTION("Read frames without a size for small differences") {
+        auto tmpfile = NamedTempPath(".xtc");
+        auto frame = atoms_with_distance(20.0);
+        frame.set("xtc_precision", 1e7);
+        write_xtc(tmpfile, frame);
+        // 72 is the last index, Gromacs writes 73 for the same frame
+        CHECK(read_binary_file(tmpfile)[SMALLIDX_POSITION + 3] == 72);
+        overwrite_i32(tmpfile, SMALLIDX_POSITION, 73);
+        check_positions(tmpfile, frame);
+
+        // A frame with small differences needs a size
+        write_xtc(tmpfile, atoms_with_distance(0.1));
+        overwrite_i32(tmpfile, SMALLIDX_POSITION, 73);
+        CHECK_THROWS_WITH(Trajectory(tmpfile).read(),
+                          "invalid size found during decompression of XTC coordinates");
+
+        overwrite_i32(tmpfile, SMALLIDX_POSITION, 74);
+        CHECK_THROWS_WITH(Trajectory(tmpfile).read(),
+                          "internal overflow compressing XTC coordinates");
+    }
+}
+
+TEST_CASE("Packed coordinates with more than 96 bits per atom") {
+    // The size for small differences grows with each of the first nine atoms, and the other atoms
+    // are so far away that all coordinates need 31 bits
+    auto frame = Frame();
+    frame.set("xtc_precision", 1e7);
+    frame.add_atom(Atom("A"), {0, 0, 0});
+    for (size_t i = 0; i < 8; ++i) {
+        auto shift = 7.0 * static_cast<double>(i);
+        frame.add_atom(Atom("A"), {2.0 + shift, 0.3 + shift, 0.3 + shift});
+    }
+    frame.add_atom(Atom("A"), {1150, 0, 0});
+    frame.add_atom(Atom("A"), {1150, 1150, 0});
+    frame.add_atom(Atom("A"), {1150, 1150, 1150});
+    frame.add_atom(Atom("A"), {0, 1150, 1150});
+    frame.add_atom(Atom("A"), {0, 0, 1150});
+
+    auto tmpfile = NamedTempPath(".xtc");
+    write_xtc(tmpfile, frame);
+    check_positions(tmpfile, frame);
+}
+
+TEST_CASE("Long and thin systems") {
+    // All coordinates of an atom fit in 32 bits, but the ones along y do not fit in 16 bits
+    auto frame = Frame();
+    for (size_t i = 0; i < 20; ++i) {
+        auto shift = static_cast<double>(i);
+        frame.add_atom(Atom("A"), {0.05 * shift, 50.0 * shift, 0.02 * shift});
+    }
+
+    auto tmpfile = NamedTempPath(".xtc");
+    write_xtc(tmpfile, frame);
+    check_positions(tmpfile, frame);
 }

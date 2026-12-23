@@ -320,7 +320,8 @@ template <typename T> class FastTypes;
 template <> class FastTypes<uint32_t> {
   public:
     using Full = uint_fast32_t;
-    using Half = uint_fast16_t;
+    // a single size can use more than 16 bits if the other two are small
+    using Half = uint_fast32_t;
 };
 
 template <> class FastTypes<uint64_t> {
@@ -449,8 +450,8 @@ static const int MAGICINTS[] = {
     10568983, 13316085, 16777216};
 //clang-format on
 static constexpr const uint32_t FIRSTIDX = 9; // note that MAGICINTS[FIRSTIDX-1] == 0
-static constexpr const uint32_t LASTIDX =
-    static_cast<uint32_t>(sizeof(MAGICINTS) / sizeof(*MAGICINTS));
+static constexpr const uint32_t LASTIDX = // index of the last entry in MAGICINTS
+    static_cast<uint32_t>(sizeof(MAGICINTS) / sizeof(*MAGICINTS)) - 1;
 
 // Integers above 2^24 do not have unique representations in
 // 32-bit floats ie with 24 bits of precision. We use MAX_ABSOLUTE_INT
@@ -476,9 +477,13 @@ float XDRFile::read_gmx_compressed_floats(std::vector<float>& data, bool is_long
         read_single_i32(),
     };
     uint32_t smallidx = read_single_u32();
-    if (!(smallidx < LASTIDX)) {
+    if (smallidx > LASTIDX + 1) {
         throw file_error("internal overflow compressing XTC coordinates");
     }
+    // Gromacs writes LASTIDX + 1 if all atoms are far from each other. There is no size for this
+    // index, so such a frame can only be read if it does not contain any small differences.
+    const bool can_have_small_diff = smallidx <= LASTIDX;
+    smallidx = std::min(smallidx, LASTIDX);
 
     uint32_t sizeint[3];
     uint32_t bitsizeint[3];
@@ -534,6 +539,10 @@ float XDRFile::read_gmx_compressed_floats(std::vector<float>& data, bool is_long
         }
         if (run > 0 && write_idx * 3 + static_cast<size_t>(run) > data.size()) {
             throw file_error("buffer overrun during decompression of XTC coordinates");
+        }
+        if ((!can_have_small_diff && (run > 0 || is_smaller != 0)) ||
+            (is_smaller > 0 && smallidx == LASTIDX)) {
+            throw file_error("invalid size found during decompression of XTC coordinates");
         }
         if (run > 0) {
             // read the next coordinate
@@ -608,7 +617,9 @@ void XDRFile::write_gmx_compressed_floats(const std::vector<float>& data, float 
     assert(data.size() % 3 == 0 && "internal Error: invalid allocation size");
     const size_t natoms = data.size() / 3;
     intbuf_.resize(3 * natoms);
-    compressed_data_.resize(3 * natoms * sizeof(int32_t));
+    // An atom takes at most 3 * 32 bits for its coordinates and 6 bits for the length of a run. The
+    // last byte is written before it is full.
+    compressed_data_.resize(13 * natoms + 1);
 
     int minint[3] = {INT_MAX, INT_MAX, INT_MAX};
     int maxint[3] = {INT_MIN, INT_MIN, INT_MIN};
@@ -664,7 +675,7 @@ void XDRFile::write_gmx_compressed_floats(const std::vector<float>& data, float 
     }
 
     uint32_t smallidx = FIRSTIDX;
-    while (smallidx < (LASTIDX - 1) && MAGICINTS[smallidx] < mindiff) {
+    while (smallidx < LASTIDX && MAGICINTS[smallidx] < mindiff) {
         smallidx++;
     }
     write_single_u32(smallidx);

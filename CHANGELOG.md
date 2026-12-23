@@ -9,6 +9,8 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - Fix reading/writing triclinic cells in LAMMPS dump format (#557)
 - Fix reading the same frame twice from a TPR file (#559)
+- Fix reading and writing XTC files with atoms that are far from each other (#566)
+- Fix reading XTC files of long and thin systems on macOS (#566)
 
 ## 0.11.0 (6 Oct 2025)
 
