@@ -63,6 +63,11 @@ static double cif_to_double(std::string_view line);
 /// values
 static std::vector<std::string_view> split_cif_values(std::string_view line);
 
+/// Check if `c` separates values on a line of CIF data
+static bool is_cif_whitespace(char c) {
+    return c == ' ' || c == '\t';
+}
+
 void mmCIFFormat::init_() {
     if (file_.mode() == File::WRITE) {
         return;
@@ -463,7 +468,7 @@ std::vector<std::string_view> split_cif_values(std::string_view line) {
     auto values = std::vector<std::string_view>();
     size_t i = 0;
     while (i < line.size()) {
-        if (is_ascii_whitespace(line[i])) {
+        if (is_cif_whitespace(line[i])) {
             i++;
             continue;
         }
@@ -476,7 +481,7 @@ std::vector<std::string_view> split_cif_values(std::string_view line) {
             // part of it
             auto end = start + 1;
             while (end < line.size()) {
-                if (line[end] == quote && (end + 1 == line.size() || is_ascii_whitespace(line[end + 1]))) {
+                if (line[end] == quote && (end + 1 == line.size() || is_cif_whitespace(line[end + 1]))) {
                     break;
                 }
                 end++;
@@ -490,7 +495,7 @@ std::vector<std::string_view> split_cif_values(std::string_view line) {
             // without a closing quote, read the value as an unquoted one
         }
 
-        while (i < line.size() && !is_ascii_whitespace(line[i])) {
+        while (i < line.size() && !is_cif_whitespace(line[i])) {
             i++;
         }
         values.push_back(line.substr(start, i - start));

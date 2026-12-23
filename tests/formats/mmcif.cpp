@@ -278,6 +278,8 @@ TEST_CASE("Quoted values in mmCIF files") {
         REQUIRE(frame.topology().residue_for_atom(0));
         auto residue = *frame.topology().residue_for_atom(0);
         CHECK(residue.name() == "DA");
+        REQUIRE(residue.get("chainid"));
+        REQUIRE(residue.get("chainname"));
         CHECK(residue.get("chainid")->as_string() == "A");
         CHECK(residue.get("chainname")->as_string() == "B");
     }
@@ -316,5 +318,19 @@ TEST_CASE("Quoted values in mmCIF files") {
         CHECK(frame[0].name() == "O5'");
         CHECK(frame[1].name() == "C4'");
         CHECK(approx_eq(frame.positions()[0], Vector3D(10, 2, 3), 1e-12));
+    }
+
+    SECTION("Tabs and CRLF line endings") {
+        const std::string content = HEADER +
+        "ATOM\t1\tO\t\"O5'\"\t.\tDA\tA\t1\t1\t1.000\t2.000\t3.000\tA\t1\r\n"
+        "ATOM 2 C 'C4'' . DA A 1 1 2.000 2.000 3.000 A 1\r\n"
+        "#\r\n";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "mmCIF");
+        auto frame = file.read();
+        CHECK(frame.size() == 2);
+        CHECK(frame[0].name() == "O5'");
+        CHECK(frame[1].name() == "C4'");
+        CHECK(approx_eq(frame.positions()[1], Vector3D(2, 2, 3), 1e-12));
     }
 }
