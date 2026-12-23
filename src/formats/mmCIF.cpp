@@ -59,6 +59,15 @@ template<> const FormatMetadata& chemfiles::format_metadata<mmCIFFormat>() {
 /// function handle this
 static double cif_to_double(std::string_view line);
 
+/// Split a line of CIF data into values, removing the quotes around quoted
+/// values
+static std::vector<std::string_view> split_cif_values(std::string_view line);
+
+/// Check if `c` separates values on a line of CIF data
+static bool is_cif_whitespace(char c) {
+    return c == ' ' || c == '\t';
+}
+
 void mmCIFFormat::init_() {
     if (file_.mode() == File::WRITE) {
         return;
@@ -86,7 +95,7 @@ void mmCIFFormat::init_() {
             continue;
         }
 
-        auto line_split = split(line, ' ');
+        auto line_split = split_cif_values(line);
         if (line_split.size() > 1 && line[0] == '_') {
             in_loop = false;
         }
@@ -175,7 +184,7 @@ void mmCIFFormat::init_() {
     }
 
     // Ok, let's look at the sites now to note where models start
-    auto last_position = parse<size_t>(split(line, ' ')[model_position->second]);
+    auto last_position = parse<size_t>(split_cif_values(line)[model_position->second]);
 
     do {
         position = file_.tellpos();
@@ -186,7 +195,7 @@ void mmCIFFormat::init_() {
             break;
         }
 
-        auto line_split = split(line, ' ');
+        auto line_split = split_cif_values(line);
         size_t current_position = parse<size_t>(line_split[model_position->second]);
 
         if (current_position != last_position) {
@@ -257,7 +266,7 @@ void mmCIFFormat::read(Frame& frame) {
     size_t last_position = 0;
     if (model_position != atom_site_map_.end()) {
         auto line = file_.readline();
-        last_position = parse<size_t>(split(line, ' ')[model_position->second]);
+        last_position = parse<size_t>(split_cif_values(line)[model_position->second]);
         // Reset file position so that the loop below can start by reading the
         // first line
         file_.seekpos(position);
@@ -265,7 +274,7 @@ void mmCIFFormat::read(Frame& frame) {
 
     while (!file_.eof()) {
         auto line = file_.readline();
-        auto line_split = split(line, ' ');
+        auto line_split = split_cif_values(line);
         if (line.empty() || line == "loop_" || line[0] == '#') {
             break;
         }
@@ -453,4 +462,43 @@ double cif_to_double(std::string_view line) {
     }
 
     return parse<double>(line);
+}
+
+std::vector<std::string_view> split_cif_values(std::string_view line) {
+    auto values = std::vector<std::string_view>();
+    size_t i = 0;
+    while (i < line.size()) {
+        if (is_cif_whitespace(line[i])) {
+            i++;
+            continue;
+        }
+
+        auto start = i;
+        auto quote = line[i];
+        if (quote == '\'' || quote == '"') {
+            // a quoted value ends with the same quote followed by whitespace
+            // or the end of the line, so quotes inside the value (O5') are
+            // part of it
+            auto end = start + 1;
+            while (end < line.size()) {
+                if (line[end] == quote && (end + 1 == line.size() || is_cif_whitespace(line[end + 1]))) {
+                    break;
+                }
+                end++;
+            }
+
+            if (end < line.size()) {
+                values.push_back(line.substr(start + 1, end - start - 1));
+                i = end + 1;
+                continue;
+            }
+            // without a closing quote, read the value as an unquoted one
+        }
+
+        while (i < line.size() && !is_cif_whitespace(line[i])) {
+            i++;
+        }
+        values.push_back(line.substr(start, i - start));
+    }
+    return values;
 }

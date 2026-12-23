@@ -229,3 +229,108 @@ TEST_CASE("Read and write files in memory") {
         CHECK(approx_eq(positions[1401], Vector3D(4.437, -13.250, -22.569), 1e-3));
     }
 }
+
+TEST_CASE("Quoted values in mmCIF files") {
+    const std::string HEADER =
+    "data_TEST\n"
+    "_entry.id TEST\n"
+    "loop_\n"
+    "_atom_site.group_PDB\n"
+    "_atom_site.id\n"
+    "_atom_site.type_symbol\n"
+    "_atom_site.label_atom_id\n"
+    "_atom_site.label_alt_id\n"
+    "_atom_site.label_comp_id\n"
+    "_atom_site.label_asym_id\n"
+    "_atom_site.label_entity_id\n"
+    "_atom_site.label_seq_id\n"
+    "_atom_site.Cartn_x\n"
+    "_atom_site.Cartn_y\n"
+    "_atom_site.Cartn_z\n"
+    "_atom_site.auth_asym_id\n"
+    "_atom_site.pdbx_PDB_model_num\n";
+
+    SECTION("Quoted atom names") {
+        const std::string content = HEADER +
+        "ATOM 1 O \"O5'\" . DA A 1 1 1.000 2.000 3.000 A 1\n"
+        "ATOM 2 C \"C4'\" . DA A 1 1 2.000 2.000 3.000 A 1\n"
+        "ATOM 3 O O3' . DA A 1 1 3.000 2.000 3.000 A 1\n"
+        "#\n";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "mmCIF");
+        auto frame = file.read();
+        CHECK(frame.size() == 3);
+        CHECK(frame[0].name() == "O5'");
+        CHECK(frame[1].name() == "C4'");
+        // An unquoted value containing a prime is unchanged
+        CHECK(frame[2].name() == "O3'");
+        CHECK(frame[0].type() == "O");
+        CHECK(approx_eq(frame.positions()[2], Vector3D(3, 2, 3), 1e-12));
+    }
+
+    SECTION("Single quoted values") {
+        const std::string content = HEADER +
+        "ATOM 1 N N . 'DA' 'A' 1 1 1.000 2.000 3.000 'B' 1\n"
+        "#\n";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "mmCIF");
+        auto frame = file.read();
+        REQUIRE(frame.topology().residue_for_atom(0));
+        auto residue = *frame.topology().residue_for_atom(0);
+        CHECK(residue.name() == "DA");
+        REQUIRE(residue.get("chainid"));
+        REQUIRE(residue.get("chainname"));
+        CHECK(residue.get("chainid")->as_string() == "A");
+        CHECK(residue.get("chainname")->as_string() == "B");
+    }
+
+    SECTION("Quoted value with a space") {
+        const std::string content = HEADER +
+        "HETATM 1 C 'C 1' . LIG A 1 . 1.000 2.000 3.000 A 1\n"
+        "#\n";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "mmCIF");
+        // Reading must not fail with a wrong number of items on the row
+        auto frame = file.read();
+        CHECK(frame.size() == 1);
+        CHECK(frame[0].name() == "C 1");
+    }
+
+    SECTION("Several models with quoted names") {
+        const std::string content = HEADER +
+        "ATOM 1 O \"O5'\" . DA A 1 1 1.000 2.000 3.000 A 1\n"
+        "ATOM 2 C \"C4'\" . DA A 1 1 2.000 2.000 3.000 A 1\n"
+        "ATOM 1 O \"O5'\" . DA A 1 1 10.000 2.000 3.000 A 2\n"
+        "ATOM 2 C \"C4'\" . DA A 1 1 11.000 2.000 3.000 A 2\n"
+        "#\n";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "mmCIF");
+        CHECK(file.size() == 2);
+
+        auto frame = file.read();
+        CHECK(frame.size() == 2);
+        CHECK(frame[0].name() == "O5'");
+        CHECK(frame[1].name() == "C4'");
+        CHECK(approx_eq(frame.positions()[0], Vector3D(1, 2, 3), 1e-12));
+
+        frame = file.read();
+        CHECK(frame.size() == 2);
+        CHECK(frame[0].name() == "O5'");
+        CHECK(frame[1].name() == "C4'");
+        CHECK(approx_eq(frame.positions()[0], Vector3D(10, 2, 3), 1e-12));
+    }
+
+    SECTION("Tabs and CRLF line endings") {
+        const std::string content = HEADER +
+        "ATOM\t1\tO\t\"O5'\"\t.\tDA\tA\t1\t1\t1.000\t2.000\t3.000\tA\t1\r\n"
+        "ATOM 2 C 'C4'' . DA A 1 1 2.000 2.000 3.000 A 1\r\n"
+        "#\r\n";
+
+        auto file = Trajectory::memory_reader(content.data(), content.size(), "mmCIF");
+        auto frame = file.read();
+        CHECK(frame.size() == 2);
+        CHECK(frame[0].name() == "O5'");
+        CHECK(frame[1].name() == "C4'");
+        CHECK(approx_eq(frame.positions()[1], Vector3D(2, 2, 3), 1e-12));
+    }
+}
