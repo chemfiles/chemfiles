@@ -47,6 +47,12 @@ TEST_CASE("Geometry") {
 
     CHECK(dot(cross(w, k), k) == 0.0);
     CHECK(dot(cross(w, k), w) == 0.0);
+
+    // Exact rational reference checks for norm and dot
+    CHECK(Vector3D(0.0, 0.0, 0.0).norm() == 0.0);
+    CHECK(Vector3D(2.0, -3.0, 6.0).norm() == 7.0);
+    CHECK(Vector3D(3.0, 4.0, 12.0).norm() == 13.0);
+    CHECK(dot(Vector3D(1.5, -2.25, 4.0), Vector3D(-2.0, 4.0, 0.75)) == -9.0);
 }
 
 TEST_CASE("Matrix3") {
@@ -208,7 +214,85 @@ TEST_CASE("Matrix3") {
         auto I = Matrix3D::unit();
         CHECK(approx_eq((A * B), I, 1e-12));
 
+        CHECK(I.invert() == I);
+        CHECK(Matrix3D(
+            2.0, 0.0, 0.0,
+            0.0, 4.0, 0.0,
+            0.0, 0.0, 8.0
+        ).invert() == Matrix3D(
+            0.5, 0.0, 0.0,
+            0.0, 0.25, 0.0,
+            0.0, 0.0, 0.125
+        ));
+
+        // Unimodular matrix (det == 1) with exact integer inverse verifying all 9 cofactors
+        auto M = Matrix3D(
+             1.0, -2.0,  3.0,
+             2.0, -3.0,  5.0,
+            -1.0,  5.0, -5.0
+        );
+        CHECK(M.determinant() == 1.0);
+        CHECK(M.invert() == Matrix3D(
+            -10.0,  5.0, -1.0,
+              5.0, -2.0,  1.0,
+              7.0, -3.0,  1.0
+        ));
+
+        // General non-symmetric matrix (det == 30) against exact rational inverse
+        auto G = Matrix3D(
+             2.0, -1.0,  3.0,
+             1.0,  2.0, -1.0,
+            -1.0,  3.0,  2.0
+        );
+        CHECK(G.determinant() == 30.0);
+        auto Ginv = G.invert();
+        CHECK(approx_eq(Ginv, Matrix3D(
+             7.0 / 30.0,  11.0 / 30.0, -5.0 / 30.0,
+            -1.0 / 30.0,   7.0 / 30.0,  5.0 / 30.0,
+             5.0 / 30.0,  -5.0 / 30.0,  5.0 / 30.0
+        ), 1e-15));
+        CHECK(approx_eq((G * Ginv), I, 1e-14));
+
+        // Triclinic cell matrix (det == 960) against exact rational inverse
+        auto T = Matrix3D(
+            12.0, 1.5,  1.25,
+             0.0, 10.0, -1.75,
+             0.0, 0.0,   8.0
+        );
+        CHECK(T.determinant() == 960.0);
+        auto Tinv = T.invert();
+        CHECK(approx_eq(Tinv, Matrix3D(
+            1.0 / 12.0, -1.0 / 80.0, -121.0 / 7680.0,
+            0.0,         1.0 / 10.0,   7.0 / 320.0,
+            0.0,         0.0,          1.0 / 8.0
+        ), 1e-15));
+        CHECK(approx_eq((T * Tinv), I, 1e-14));
+
+        // Near-threshold invertible matrix (det == 1e-12 > DBL_EPSILON)
+        auto small_det = Matrix3D(
+            1e-4, 0.0, 0.0,
+            0.0, 1e-4, 0.0,
+            0.0, 0.0, 1e-4
+        );
+        CHECK(approx_eq(small_det * small_det.invert(), I, 1e-12));
+
+        // Non-invertible cases: zero, rank-deficient, negative det, and det == DBL_EPSILON
         CHECK_THROWS_AS(Matrix3D::zero().invert(), Error);
+        CHECK_THROWS_AS(Matrix3D(
+            1.0, 2.0, 3.0,
+            4.0, 5.0, 6.0,
+            5.0, 7.0, 9.0
+        ).invert(), Error);
+        CHECK_THROWS_AS(Matrix3D(
+            -1.0, 0.0, 0.0,
+             0.0, 1.0, 0.0,
+             0.0, 0.0, 1.0
+        ).invert(), Error);
+        CHECK_THROWS_AS(Matrix3D(
+            DBL_EPSILON, 0.0, 0.0,
+            0.0,         1.0, 0.0,
+            0.0,         0.0, 1.0
+        ).invert(), Error);
     }
 
     SECTION("Transposition") {
