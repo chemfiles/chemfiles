@@ -9,6 +9,7 @@ This project adheres to [Semantic Versioning](https://semver.org/).
 
 - Fix reading/writing triclinic cells in LAMMPS dump format (#557)
 - Fix reading the same frame twice from a TPR file (#559)
+- Speed up TPR reading by adding bonds once per molecule (#526)
 
 ## 0.11.0 (6 Oct 2025)
 

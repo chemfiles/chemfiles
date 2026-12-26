@@ -225,6 +225,9 @@ static void check_same_frame(const Frame& frame) {
     CHECK(frame[0].name() == "Li");
     CHECK(frame[2].name() == "N");
     CHECK(frame[63].name() == "O1");
+    // Check the atom offset for the last water molecule on each read.
+    const auto& bonds = frame.topology().bonds();
+    CHECK(std::binary_search(bonds.begin(), bonds.end(), Bond(290, 292)));
     REQUIRE(frame.get("name"));
     CHECK(frame.get("name").value().as_string() == "MySystemName");
 }
