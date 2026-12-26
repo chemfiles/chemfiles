@@ -360,24 +360,53 @@ inline double Matrix3D::determinant() const {
     return determinant;
 }
 
+namespace detail {
+
+[[noreturn]]
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline, cold))
+#endif
+inline void throw_matrix_not_invertible() {
+    throw Error("this matrix is not invertible");
+}
+
+} // namespace detail
+
 inline Matrix3D Matrix3D::invert() const {
-    auto determinant = this->determinant();
+    const double m00 = (*this)[0][0];
+    const double m01 = (*this)[0][1];
+    const double m02 = (*this)[0][2];
+    const double m10 = (*this)[1][0];
+    const double m11 = (*this)[1][1];
+    const double m12 = (*this)[1][2];
+    const double m20 = (*this)[2][0];
+    const double m21 = (*this)[2][1];
+    const double m22 = (*this)[2][2];
+
+    const double c00 = m11 * m22 - m21 * m12;
+    const double c10 = m12 * m20 - m10 * m22;
+    const double c20 = m10 * m21 - m20 * m11;
+
+    double determinant = 0.0;
+    determinant += m00 * c00;
+    determinant -= m01 * (-c10);
+    determinant += m02 * c20;
     if (determinant <= DBL_EPSILON) {
-        throw Error("this matrix is not invertible");
+        detail::throw_matrix_not_invertible();
     }
 
-    auto invdet = 1.0 / determinant;
-    double xx = ((*this)[1][1] * (*this)[2][2] - (*this)[2][1] * (*this)[1][2]) * invdet;
-    double xy = ((*this)[0][2] * (*this)[2][1] - (*this)[0][1] * (*this)[2][2]) * invdet;
-    double xz = ((*this)[0][1] * (*this)[1][2] - (*this)[0][2] * (*this)[1][1]) * invdet;
+    const double invdet = 1.0 / determinant;
+    const double xx = c00 * invdet;
+    const double xy = (m02 * m21 - m01 * m22) * invdet;
+    const double xz = (m01 * m12 - m02 * m11) * invdet;
 
-    double yx = ((*this)[1][2] * (*this)[2][0] - (*this)[1][0] * (*this)[2][2]) * invdet;
-    double yy = ((*this)[0][0] * (*this)[2][2] - (*this)[0][2] * (*this)[2][0]) * invdet;
-    double yz = ((*this)[1][0] * (*this)[0][2] - (*this)[0][0] * (*this)[1][2]) * invdet;
+    const double yx = c10 * invdet;
+    const double yy = (m00 * m22 - m02 * m20) * invdet;
+    const double yz = (m10 * m02 - m00 * m12) * invdet;
 
-    double zx = ((*this)[1][0] * (*this)[2][1] - (*this)[2][0] * (*this)[1][1]) * invdet;
-    double zy = ((*this)[2][0] * (*this)[0][1] - (*this)[0][0] * (*this)[2][1]) * invdet;
-    double zz = ((*this)[0][0] * (*this)[1][1] - (*this)[1][0] * (*this)[0][1]) * invdet;
+    const double zx = c20 * invdet;
+    const double zy = (m20 * m01 - m00 * m21) * invdet;
+    const double zz = (m00 * m11 - m10 * m01) * invdet;
 
     return {
         xx, xy, xz,
